@@ -10,3 +10,11 @@
 	path = RPG/flare/flare-engine
 	url = https://github.com/Kalamatee/flare-engine.git
 	branch = AROS
+[submodule "Racing/vdrift"]
+	path = Racing/vdrift
+	url = https://github.com/Kalamatee/vdrift.git
+	branch = vdrift-AROS
+[submodule "RPG/openmw"]
+	path = RPG/openmw
+	url = https://github.com/Kalamatee/openmw.git
+	branch = openmw-AROS
