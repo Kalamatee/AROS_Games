@@ -18,7 +18,7 @@ To have the build install that data as well, put the completed data set (steps 1
 ## What differs on AROS
 
 - Scripts run on Lua 5.1.5 instead of LuaJIT, which has no AROS port. The patch in [lua-5.1.5-aros.diff](lua-5.1.5-aros.diff) adds the LuaJIT extensions the game and its scripts use. A map or mod script that needs LuaJIT's `ffi` or `jit` libraries will not run.
-- The libraries upstream ships as prebuilt binaries (enet6, SDL2_net, libspng, minizip, centijson, astronomy) are fetched as source and linked statically; they are private to this port and are not installed in the SDK.
+- The libraries upstream ships as prebuilt binaries (enet6, libspng, minizip, centijson, astronomy) are fetched as source and linked statically; they are private to this port and are not installed in the SDK. SDL2_net is the exception: it is built by `contrib/SDL2/SDL2_net` and installed in the SDK with the other SDL2 libraries.
 - Automatic router port forwarding (UPnP, NAT-PMP) is not available. To host a game from behind a NAT router, forward the game's UDP port by hand.
 - Multiplayer needs a running TCP/IP stack. Without one the game still starts and single player is unaffected; the network library just reports that it cannot initialise.
 - All network traffic is handled by the game's main task, because a `bsdsocket.library` socket belongs to the task that created it. Connecting to the online lobby therefore pauses the menu for a moment instead of running in the background.

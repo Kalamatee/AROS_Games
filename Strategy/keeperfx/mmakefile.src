@@ -15,11 +15,13 @@
 #                    extras the game and its scripts rely on (the "bit"
 #                    library, load() of strings, luaL_setfuncs(), ...)
 #      enet6         reliable UDP networking
-#      SDL2_net      TCP socket for the JSON API server
 #      libspng       PNG decoding for custom sprites
 #      minizip       zip archives (taken from the zlib source tree)
 #      centijson     JSON, also the backend of the bundled centitoml
 #      astronomy     moon phase calculation
+#
+#  SDL2_net (the TCP socket of the JSON API server) is the SDK's, from
+#  contrib/SDL2/SDL2_net.
 #
 #  SDL2_mixer is not used: on AROS the patch plays the music, the one-off
 #  samples and the sound of the videos through the OpenAL device of the sound
@@ -43,6 +45,7 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM     linklibs \
 #MM     development-sdl2 \
 #MM     contrib-sdl2-sdl-image \
+#MM     contrib-sdl2-sdl-net \
 #MM     development-libvorbis \
 #MM     contrib-openal-linklib \
 #MM     contrib-openal-library \
@@ -55,7 +58,6 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM- ports-game-keeperfx-libs : \
 #MM     ports-game-keeperfx-lua \
 #MM     ports-game-keeperfx-enet6 \
-#MM     ports-game-keeperfx-sdl2net \
 #MM     ports-game-keeperfx-spng \
 #MM     ports-game-keeperfx-minizip \
 #MM     ports-game-keeperfx-centijson \
@@ -65,7 +67,6 @@ include $(SRCDIR)/config/aros-contrib.cfg
 #MM     ports-game-keeperfx-fetch-game \
 #MM     ports-game-keeperfx-fetch-lua \
 #MM     ports-game-keeperfx-fetch-enet6 \
-#MM     ports-game-keeperfx-fetch-sdl2net \
 #MM     ports-game-keeperfx-fetch-spng \
 #MM     ports-game-keeperfx-fetch-zlib \
 #MM     ports-game-keeperfx-fetch-centijson \
@@ -73,7 +74,6 @@ include $(SRCDIR)/config/aros-contrib.cfg
 
 #MM  ports-game-keeperfx-lua       : ports-game-keeperfx-fetch-lua
 #MM  ports-game-keeperfx-enet6     : ports-game-keeperfx-fetch-enet6
-#MM  ports-game-keeperfx-sdl2net   : ports-game-keeperfx-fetch-sdl2net development-sdl2
 #MM  ports-game-keeperfx-spng      : ports-game-keeperfx-fetch-spng
 #MM  ports-game-keeperfx-minizip   : ports-game-keeperfx-fetch-zlib
 #MM  ports-game-keeperfx-centijson : ports-game-keeperfx-fetch-centijson
@@ -125,17 +125,6 @@ ENET6_SRCDIR    := $(KFX_PORTSDIR)/enet6-$(ENET6_VERSION)
 
 %create_patch mmake=ports-game-keeperfx-create-patch-enet6 archive=v$(ENET6_VERSION) suffixes="tar.gz" \
     srcdir=enet6-$(ENET6_VERSION) location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR)
-
-SDL2NET_VERSION := 2.2.0
-SDL2NET_SRCDIR  := $(KFX_PORTSDIR)/SDL2_net-$(SDL2NET_VERSION)
-
-%fetch mmake=ports-game-keeperfx-fetch-sdl2net archive=SDL2_net-$(SDL2NET_VERSION) suffixes="tar.gz" \
-    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
-    archive_origins=github://libsdl-org/SDL_net/releases/download/release-$(SDL2NET_VERSION) \
-    patches_specs=SDL2_net-$(SDL2NET_VERSION)-aros.diff:SDL2_net-$(SDL2NET_VERSION):-p1
-
-%create_patch mmake=ports-game-keeperfx-create-patch-sdl2net archive=SDL2_net-$(SDL2NET_VERSION) suffixes="tar.gz" \
-    srcdir=SDL2_net-$(SDL2NET_VERSION) location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR)
 
 SPNG_VERSION    := 0.7.4
 SPNG_SRCDIR     := $(KFX_PORTSDIR)/libspng-$(SPNG_VERSION)/spng
@@ -192,13 +181,6 @@ ENET6_CPPFLAGS  := -I$(ENET6_SRCDIR)/include -D__BSD_VISIBLE=1 -DHAS_SOCKLEN_T=1
 %build_linklib mmake=ports-game-keeperfx-enet6 libname=kfxenet6 libdir=$(KFX_LIBDIR) \
     files="$(addprefix $(ENET6_SRCDIR)/src/,$(ENET6_FILES))" objdir=$(GENDIR)/$(CURDIR)/enet6 \
     cppflags="$(CPPFLAGS) $(ENET6_CPPFLAGS)" cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
-
-SDL2NET_FILES   := SDLnet SDLnetTCP SDLnetUDP SDLnetselect
-SDL2NET_CPPFLAGS := -I$(AROS_INCLUDES)/SDL2 -D__BSD_VISIBLE=1
-
-%build_linklib mmake=ports-game-keeperfx-sdl2net libname=kfxSDL2_net libdir=$(KFX_LIBDIR) \
-    files="$(addprefix $(SDL2NET_SRCDIR)/,$(SDL2NET_FILES))" objdir=$(GENDIR)/$(CURDIR)/sdl2net \
-    cppflags="$(CPPFLAGS) $(SDL2NET_CPPFLAGS)" cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
 
 %build_linklib mmake=ports-game-keeperfx-spng libname=kfxspng libdir=$(KFX_LIBDIR) \
     files="$(SPNG_SRCDIR)/spng" objdir=$(GENDIR)/$(CURDIR)/spng \
@@ -510,7 +492,7 @@ KFX_CPPFLAGS    := -DDEBUG -DBFDEBUG_LEVEL=0 -DSPNG_STATIC=1 -D__BSD_VISIBLE=1 \
                    -I$(KFX_SRCDIR)/deps/centitoml \
                    -I$(LUA_SRCDIR) \
                    -I$(ENET6_SRCDIR)/include \
-                   -I$(SDL2NET_SRCDIR)/include -I$(AROS_INCLUDES)/SDL2 \
+                   -I$(AROS_INCLUDES)/SDL2 \
                    -I$(SPNG_SRCDIR) \
                    -I$(MINIZIP_SRCDIR)/include \
                    -I$(CENTIJSON_SRCDIR) \
@@ -524,13 +506,9 @@ KFX_CFLAGS      := $(KFX_OPTFLAGS) $(KFX_NOWARN) $(NOWARN_UNKNOWN_PRAGMAS) -fsig
 # libiconv (wanted by SDL2 and FFmpeg) is installed in the contrib SDK.
 USER_LDFLAGS    := -L$(KFX_LIBDIR) -L$(AROS_CONTRIB_LIB)
 
-# The game includes <SDL2/SDL_net.h> and <minizip/unzip.h>; neither library
-# installs its headers that way from its source tree.
-KFX_HDRDIRS     := $(SDL2NET_SRCDIR)/include/SDL2 $(MINIZIP_SRCDIR)/include/minizip
-
-$(SDL2NET_SRCDIR)/include/SDL2/SDL_net.h : $(SDL2NET_SRCDIR)/SDL_net.h
-	@$(MKDIR) $(dir $@)
-	@$(CP) $< $@
+# The game includes <minizip/unzip.h>; the zlib source tree does not have
+# its minizip headers in a directory of that name.
+KFX_HDRDIRS     := $(MINIZIP_SRCDIR)/include/minizip
 
 $(MINIZIP_SRCDIR)/include/minizip/%.h : $(MINIZIP_SRCDIR)/%.h
 	@$(MKDIR) $(dir $@)
@@ -548,7 +526,6 @@ $(KFX_VERDEFS) : $(SRCDIR)/$(CURDIR)/mmakefile.src
 
 #MM
 ports-game-keeperfx-genfiles : $(KFX_VERDEFS) \
-    $(SDL2NET_SRCDIR)/include/SDL2/SDL_net.h \
     $(addprefix $(MINIZIP_SRCDIR)/include/minizip/,unzip.h ioapi.h)
 
 #MM  ports-game-keeperfx-genfiles : ports-game-keeperfx-fetch
@@ -559,7 +536,7 @@ ports-game-keeperfx-genfiles : $(KFX_VERDEFS) \
     cppflags="$(CPPFLAGS) $(KFX_CPPFLAGS)" \
     cflags="$(CFLAGS) $(KFX_CFLAGS)" \
     cxxflags="$(CXXFLAGS) $(KFX_CFLAGS) -std=gnu++20 $(CFLAGS_EXCEPTIONS)" \
-    uselibs="kfxlua kfxenet6 kfxSDL2_net kfxspng kfxminizip kfxjson kfxastronomy \
+    uselibs="kfxlua kfxenet6 SDL2_net kfxspng kfxminizip kfxjson kfxastronomy \
              avformat avcodec swresample avutil va surfacetrack \
              curl ssl crypto brotlidec brotlicommon zstd \
              vorbisfile vorbis ogg SDL2_image png jpeg SDL2 openal \
