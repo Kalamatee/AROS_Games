@@ -1,0 +1,361 @@
+diff -ruN -X ./exclude.patterns veloren-0.18.0/Cargo.toml veloren-0.18.0.aros/Cargo.toml
+--- veloren-0.18.0/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/Cargo.toml	2026-10-13 12:38:23.465636742 +0000
+@@ -169,7 +169,7 @@
+ hashbrown = { version = "0.16", default-features = false, features = [
+     "rayon",
+     "serde",
+-    "nightly",
++    # "nightly": its specialization no longer passes a 2026 rustc
+     "default-hasher",
+     "inline-more",
+     "equivalent",
+diff -ruN -X ./exclude.patterns veloren-0.18.0/client/Cargo.toml veloren-0.18.0.aros/client/Cargo.toml
+--- veloren-0.18.0/client/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/client/Cargo.toml	2026-10-13 12:38:47.082160380 +0000
+@@ -8,7 +8,7 @@
+ workspace = true
+ 
+ [features]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ plugins = ["common-state/plugins"]
+ bin_bot = [
+     "serde",
+diff -ruN -X ./exclude.patterns veloren-0.18.0/common/Cargo.toml veloren-0.18.0.aros/common/Cargo.toml
+--- veloren-0.18.0/common/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/common/Cargo.toml	2026-10-13 12:38:47.082553580 +0000
+@@ -10,7 +10,7 @@
+ [features]
+ no-assets = []
+ hot-reloading = ["common-assets/hot-reloading"]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ bin_csv = ["csv", "clap"]
+ bin_graphviz = ["petgraph", "clap"]
+ bin_asset_migrate = []
+diff -ruN -X ./exclude.patterns veloren-0.18.0/common/net/Cargo.toml veloren-0.18.0.aros/common/net/Cargo.toml
+--- veloren-0.18.0/common/net/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/common/net/Cargo.toml	2026-10-13 12:38:47.083075380 +0000
+@@ -8,7 +8,7 @@
+ workspace = true
+ 
+ [features]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ 
+ default = ["simd"]
+ 
+diff -ruN -X ./exclude.patterns veloren-0.18.0/common/src/slowjob.rs veloren-0.18.0.aros/common/src/slowjob.rs
+--- veloren-0.18.0/common/src/slowjob.rs	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/common/src/slowjob.rs	2026-10-13 12:46:52.066345629 +0000
+@@ -243,8 +243,10 @@
+             .iter()
+             .map(|(n, m)| (n, m.len() as u64))
+             .collect::<HashMap<_, u64>>();
+-        let mut to_be_queued = queued.clone();
++        // `name` is declared first so that it outlives the map borrowing it
++        // (hashbrown's drop check only allows the other order on nightly).
+         let name = name.to_owned();
++        let mut to_be_queued = queued.clone();
+         *to_be_queued.entry(&name).or_default() += 1;
+         let limit = (self.global_limit - self.global_spawned_and_running) as usize;
+         // calculate to_be_queued first
+diff -ruN -X ./exclude.patterns veloren-0.18.0/common/state/Cargo.toml veloren-0.18.0.aros/common/state/Cargo.toml
+--- veloren-0.18.0/common/state/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/common/state/Cargo.toml	2026-10-13 12:38:47.083228780 +0000
+@@ -8,7 +8,7 @@
+ workspace = true
+ 
+ [features]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ plugins = ["common-assets/plugins", "toml", "wasmtime", "wasmtime-wasi", "tokio", "tar", "bincode", "serde", "dep:sha2", "dep:hex", "dep:atomic_refcell"]
+ 
+ default = ["simd"]
+diff -ruN -X ./exclude.patterns veloren-0.18.0/common/systems/Cargo.toml veloren-0.18.0.aros/common/systems/Cargo.toml
+--- veloren-0.18.0/common/systems/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/common/systems/Cargo.toml	2026-10-13 12:38:47.083411180 +0000
+@@ -8,7 +8,7 @@
+ workspace = true
+ 
+ [features]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ plugins = ["common-state/plugins"]
+ 
+ default = ["simd"]
+diff -ruN -X ./exclude.patterns veloren-0.18.0/server/Cargo.toml veloren-0.18.0.aros/server/Cargo.toml
+--- veloren-0.18.0/server/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/server/Cargo.toml	2026-10-13 12:38:47.082636480 +0000
+@@ -9,7 +9,7 @@
+ 
+ [features]
+ worldgen = ["server-agent/worldgen"]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ plugins = ["common-state/plugins", "common-systems/plugins", "common/plugins"]
+ persistent_world = []
+ hot-reloading = ["common/hot-reloading"]
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/anim/Cargo.toml veloren-0.18.0.aros/voxygen/anim/Cargo.toml
+--- veloren-0.18.0/voxygen/anim/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/anim/Cargo.toml	2026-10-13 12:38:47.083519180 +0000
+@@ -10,7 +10,7 @@
+ [features]
+ use-dyn-lib = ["lazy_static", "common-dynlib"]
+ be-dyn-lib = []
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ plugins = [ "dep:common-state", "common-state/plugins"]
+ 
+ default = ["simd"]
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/Cargo.toml veloren-0.18.0.aros/voxygen/Cargo.toml
+--- veloren-0.18.0/voxygen/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/Cargo.toml	2026-10-13 12:38:47.082763180 +0000
+@@ -27,13 +27,14 @@
+ hot-egui = ["voxygen-egui/use-dyn-lib", "egui"]
+ hot-reloading = ["common/hot-reloading"]
+ singleplayer = ["server"]
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ tracy = ["common-frontend/tracy", "client/tracy"]
+ tracy-memory = ["tracy"]
+ # enables heap profiling with tracy
+ plugins = ["client/plugins", "server/plugins", "anim/plugins", "common/plugins"]
+ egui-ui = ["voxygen-egui", "egui", "egui-wgpu", "egui-winit"]
+-shaderc-from-source = ["shaderc/build-from-source"]
++shaderc = ["dep:shaderc"]
++shaderc-from-source = ["shaderc", "shaderc/build-from-source"]
+ discord = ["discord-sdk"]
+ bin_cmd_doc_gen = []
+ 
+@@ -45,7 +46,7 @@
+     "discord",
+     "simd",
+ ]
+-default = ["default-publish", "hot-reloading", "shaderc-from-source", "egui-ui"]
++default = ["default-publish", "hot-reloading", "shaderc", "shaderc-from-source", "egui-ui"]
+ 
+ [dependencies]
+ client = { package = "veloren-client", path = "../client" }
+@@ -65,10 +66,17 @@
+ 
+ # Graphics
+ winit = { version = "0.30.12", features = ["serde"] }
+-wgpu = { version = "27", features = ["spirv", "glsl"] }
++# The backends are chosen per target below.
++wgpu = { version = "27", default-features = false, features = [
++    "std",
++    "parking_lot",
++    "wgsl",
++    "spirv",
++    "glsl",
++] }
+ wgpu-profiler = "0.25"
+ bytemuck = { version = "1.7", features = ["derive"] }
+-shaderc = "0.10"
++shaderc = { version = "0.10", optional = true }
+ 
+ # Ui
+ conrod_core = { git = "https://gitlab.com/veloren/conrod.git", branch = "copypasta_0.7" }
+@@ -155,9 +163,16 @@
+ mimalloc = { workspace = true }
+ 
+ # Mumble
+-[target.'cfg(not(target_os="macos"))'.dependencies]
++[target.'cfg(not(any(target_os = "macos", target_os = "aros")))'.dependencies]
+ mumble-link = "0.2.0"
+ 
++[target.'cfg(not(target_os = "aros"))'.dependencies]
++wgpu = { version = "27", features = ["dx12", "metal", "gles", "vulkan", "webgpu"] }
++
++# AROS has OpenGL (gl.library) only.
++[target.'cfg(target_os = "aros")'.dependencies]
++wgpu = { version = "27", features = ["gles"] }
++
+ [dev-dependencies]
+ criterion = { workspace = true }
+ world = { package = "veloren-world", path = "../world" }
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/src/main.rs veloren-0.18.0.aros/voxygen/src/main.rs
+--- veloren-0.18.0/voxygen/src/main.rs	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/src/main.rs	2026-10-13 12:18:19.042510246 +0000
+@@ -51,6 +51,8 @@
+                 let backends = &["opengl", "vulkan"];
+                 #[cfg(target_os = "macos")]
+                 let backends = &["metal"];
++                #[cfg(target_os = "aros")]
++                let backends = &["opengl"];
+ 
+                 for backend in backends {
+                     println!("{backend}");
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/src/render/error.rs veloren-0.18.0.aros/voxygen/src/render/error.rs
+--- veloren-0.18.0/voxygen/src/render/error.rs	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/src/render/error.rs	2026-10-13 12:18:19.041461546 +0000
+@@ -7,7 +7,9 @@
+     CustomError(String),
+     CouldNotFindAdapter,
+     RequestAdapterError(wgpu::RequestAdapterError),
++    #[cfg(feature = "shaderc")]
+     ErrorInitializingShaderCCompiler(shaderc::Error),
++    #[cfg(feature = "shaderc")]
+     ShaderShaderCError(String, shaderc::Error),
+     ShaderWgpuError(String, wgpu::Error),
+ }
+@@ -32,10 +34,12 @@
+                 // Use Display formatting for this error since they have nice descriptions
+                 .field(&err.to_string())
+                 .finish(),
++            #[cfg(feature = "shaderc")]
+             Self::ErrorInitializingShaderCCompiler(err) => f
+                 .debug_tuple("ErrorInitializingShaderCCompiler")
+                 .field(err)
+                 .finish(),
++            #[cfg(feature = "shaderc")]
+             Self::ShaderShaderCError(shader_name, err) => write!(
+                 f,
+                 "\"{shader_name}\" shader failed to compile with shaderc due to the following \
+@@ -66,10 +70,12 @@
+     fn from(err: wgpu::RequestAdapterError) -> Self { Self::RequestAdapterError(err) }
+ }
+ 
++#[cfg(feature = "shaderc")]
+ impl From<shaderc::Error> for RenderError {
+     fn from(err: shaderc::Error) -> Self { Self::ErrorInitializingShaderCCompiler(err) }
+ }
+ 
++#[cfg(feature = "shaderc")]
+ impl From<(&str, shaderc::Error)> for RenderError {
+     fn from((shader_name, err): (&str, shaderc::Error)) -> Self {
+         Self::ShaderShaderCError(shader_name.into(), err)
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/src/render/renderer/compiler.rs veloren-0.18.0.aros/voxygen/src/render/renderer/compiler.rs
+--- veloren-0.18.0/voxygen/src/render/renderer/compiler.rs	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/src/render/renderer/compiler.rs	2026-10-13 12:17:22.821682785 +0000
+@@ -17,6 +17,7 @@
+     }
+ }
+ 
++#[cfg(feature = "shaderc")]
+ impl From<ShaderStage> for shaderc::ShaderKind {
+     fn from(value: ShaderStage) -> Self {
+         match value {
+@@ -36,11 +37,13 @@
+     ) -> Result<wgpu::ShaderModule, RenderError>;
+ }
+ 
++#[cfg(feature = "shaderc")]
+ pub(super) struct ShaderCCompiler {
+     compiler: shaderc::Compiler,
+     options: shaderc::CompileOptions<'static>,
+ }
+ 
++#[cfg(feature = "shaderc")]
+ impl ShaderCCompiler {
+     pub(super) fn new(
+         optimize: bool,
+@@ -69,6 +72,7 @@
+     }
+ }
+ 
++#[cfg(feature = "shaderc")]
+ impl Compiler for ShaderCCompiler {
+     fn create_shader_module(
+         &mut self,
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/src/render/renderer/pipeline_creation.rs veloren-0.18.0.aros/voxygen/src/render/renderer/pipeline_creation.rs
+--- veloren-0.18.0/voxygen/src/render/renderer/pipeline_creation.rs	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/src/render/renderer/pipeline_creation.rs	2026-10-13 12:18:19.042260046 +0000
+@@ -1,6 +1,6 @@
+ use crate::render::{
+     pipelines::rain_occlusion,
+-    renderer::compiler::{ShaderCCompiler, ShaderStage, WgpuCompiler},
++    renderer::compiler::{ShaderStage, WgpuCompiler},
+ };
+ 
+ use super::{
+@@ -313,10 +313,17 @@
+             })
+         };
+ 
++        // Without shaderc the shaders always go through naga.
++        #[cfg(feature = "shaderc")]
+         let mut compiler: Box<dyn super::compiler::Compiler> = if pipeline_modes.enable_naga {
+             Box::new(WgpuCompiler::new(fetch_include)?)
+         } else {
+-            Box::new(ShaderCCompiler::new(shaderc_opts, fetch_include)?)
++            Box::new(super::compiler::ShaderCCompiler::new(shaderc_opts, fetch_include)?)
++        };
++        #[cfg(not(feature = "shaderc"))]
++        let mut compiler: Box<dyn super::compiler::Compiler> = {
++            let _ = shaderc_opts;
++            Box::new(WgpuCompiler::new(fetch_include)?)
+         };
+ 
+         let mut create_shader = move |name, stage| {
+diff -ruN -X ./exclude.patterns veloren-0.18.0/voxygen/src/session/mod.rs veloren-0.18.0.aros/voxygen/src/session/mod.rs
+--- veloren-0.18.0/voxygen/src/session/mod.rs	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/voxygen/src/session/mod.rs	2026-10-13 12:18:19.042946446 +0000
+@@ -5,7 +5,7 @@
+ use std::{cell::RefCell, collections::HashSet, rc::Rc, result::Result, time::Duration};
+ 
+ use itertools::Itertools;
+-#[cfg(not(target_os = "macos"))]
++#[cfg(not(any(target_os = "macos", target_os = "aros")))]
+ use mumble_link::SharedLink;
+ use ordered_float::OrderedFloat;
+ use specs::WorldExt;
+@@ -118,7 +118,7 @@
+     pub(crate) selected_entity: Option<(specs::Entity, std::time::Instant)>,
+     pub(crate) viewpoint_entity: Option<specs::Entity>,
+     interactables: interactable::Interactables,
+-    #[cfg(not(target_os = "macos"))]
++    #[cfg(not(any(target_os = "macos", target_os = "aros")))]
+     mumble_link: SharedLink,
+     hitboxes: HashMap<specs::Entity, DebugShapeId>,
+     lines: PlayerDebugLines,
+@@ -149,7 +149,7 @@
+         client
+             .borrow_mut()
+             .set_lod_distance(global_state.settings.graphics.lod_distance);
+-        #[cfg(not(target_os = "macos"))]
++        #[cfg(not(any(target_os = "macos", target_os = "aros")))]
+         let mut mumble_link = SharedLink::new("veloren", "veloren-voxygen");
+         {
+             let mut client = client.borrow_mut();
+@@ -157,7 +157,7 @@
+             client.request_lossy_terrain_compression(
+                 global_state.settings.networking.lossy_terrain_compression,
+             );
+-            #[cfg(not(target_os = "macos"))]
++            #[cfg(not(any(target_os = "macos", target_os = "aros")))]
+             if let Some(uid) = client.uid() {
+                 let identiy = if let Some(info) = client.player_list().get(&uid) {
+                     format!("{}-{}", info.player_alias, uid)
+@@ -193,7 +193,7 @@
+             selected_entity: None,
+             viewpoint_entity: None,
+             interactables: Default::default(),
+-            #[cfg(not(target_os = "macos"))]
++            #[cfg(not(any(target_os = "macos", target_os = "aros")))]
+             mumble_link,
+             hitboxes: HashMap::new(),
+             metadata,
+@@ -264,7 +264,7 @@
+         self.scene.maintain_debug_vectors(&client, &mut self.lines);
+         let pos = client.position().unwrap_or_default();
+ 
+-        #[cfg(not(target_os = "macos"))]
++        #[cfg(not(any(target_os = "macos", target_os = "aros")))]
+         {
+             // Update mumble positional audio
+             let ori = client
+diff -ruN -X ./exclude.patterns veloren-0.18.0/world/Cargo.toml veloren-0.18.0.aros/world/Cargo.toml
+--- veloren-0.18.0/world/Cargo.toml	2026-01-23 16:34:14.000000000 +0000
++++ veloren-0.18.0.aros/world/Cargo.toml	2026-10-13 12:38:47.082904280 +0000
+@@ -10,7 +10,7 @@
+ [features]
+ use-dyn-lib = ["common-dynlib"]
+ be-dyn-lib = []
+-simd = ["vek/platform_intrinsics"]
++simd = [] # vek/platform_intrinsics: not with a stable std (portable_simd)
+ bin_compression = [
+     "lz-fear",
+     "deflate",

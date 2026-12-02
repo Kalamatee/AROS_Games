@@ -1,0 +1,159 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# $Id$
+
+#
+#   Veloren (https://veloren.net, https://github.com/veloren/veloren), a
+#   multiplayer voxel RPG written in Rust, built with the Rust crosstool
+#   (configure --enable-rust).
+#
+#   The upstream release is fetched and patched for AROS; the crates.io
+#   crates that need AROS changes come from the shared crate stores
+#   (tools/crosstools/rust/crates and contrib/development/rust/crates: winit
+#   on Intuition, wgpu-hal on gl.library, cpal on ahi.device, ...), the rest are downloaded once into the shared cargo home
+#   (the one step that needs network access), and cargo builds the client
+#   (voxygen) for the target. Networking is not available in the AROS Rust
+#   std, so the game is played in singleplayer. See README.md.
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+-include $(SRCDIR)/tools/crosstools/rust.cfg
+-include $(SRCDIR)/contrib/development/rust/contrib-rust.cfg
+
+#MM- rpg-veloren : rpg-veloren-$(TARGET_RUST)
+#MM- rpg-veloren-yes : rpg-veloren-port
+
+#MM rpg-veloren-port : tools-crosstools-rust \
+#MM     rpg-veloren-fetch rpg-veloren-crates \
+#MM     rpg-veloren-build rpg-veloren-install rpg-veloren-assets rpg-veloren-icons rpg-veloren-cpy
+rpg-veloren-port :
+	$(Q)$(NOP)
+
+#MM- rpg-veloren-quick : rpg-veloren-build rpg-veloren-install
+
+# The upstream release: GitHub tag archives are named v<version>.tar.gz and
+# unpack to veloren-<version>.
+VELOREN_VERSION      := 0.18.0
+# tag/commit/commit time of the release, as the build script would read them
+# from git (the client shows it and checks it against servers).
+VELOREN_GIT_VERSION  := v$(VELOREN_VERSION)/b2f1060d/1769186054
+VELOREN_ARCHIVE      := v$(VELOREN_VERSION)
+VELOREN_ARCHSRCDIR   := veloren-$(VELOREN_VERSION)
+VELOREN_REPOSITORY   := github://veloren/veloren/archive/refs/tags
+VELOREN_SOURCEDIR    := $(PORTSSOURCEDIR)/veloren
+VELOREN_PORTDIR      := $(PORTSDIR)/veloren
+VELOREN_SRCDIR       := $(VELOREN_PORTDIR)/$(VELOREN_ARCHSRCDIR)
+VELOREN_GENDIR       := $(GENDIR)/$(CURDIR)
+VELOREN_TARGETDIR    := $(VELOREN_GENDIR)/target
+VELOREN_CARGO_CONFIG := $(VELOREN_GENDIR)/cargo-config.toml
+VELOREN_DESTDIR      := $(AROS_CONTRIB)/Games/Rpg/Veloren
+# Per build tree: the fetch also moves this tree's Cargo.lock to the crate
+# stores' versions (the downloads go to the shared cargo home).
+VELOREN_CRATES_FETCHED := $(VELOREN_GENDIR)/.veloren-$(VELOREN_VERSION)-fetched
+VELOREN_PATCHFILE    := $(VELOREN_ARCHSRCDIR)-aros.diff
+# fetch fails on a missing patch, so only name it when it exists
+ifneq ($(wildcard $(SRCDIR)/$(CURDIR)/$(VELOREN_PATCHFILE)),)
+VELOREN_PATCHSPEC    := $(VELOREN_PATCHFILE):$(VELOREN_ARCHSRCDIR):-p1
+else
+VELOREN_PATCHSPEC    := ::
+endif
+
+# Veloren pins a nightly toolchain for a few unstable features; the stable
+# cross rustc accepts them with RUSTC_BOOTSTRAP set. The build scripts want
+# the git revision (we build from a release archive) and the userdata
+# strategy ("executable": next to the program, i.e. in the game drawer).
+# CARGO_WORKSPACE_DIR comes from the workspace's .cargo/config.toml, which
+# cargo does not read when run from outside the tree.
+# The cc crate (sqlite, ring, ...) takes the target compiler from
+# CC_<triple>; without it the host's would be used. It also builds
+# position independent code by default, whose GOT relocations the AROS ELF
+# loader does not handle; CFLAGS come after its defaults.
+VELOREN_TRIPLE    := $(subst -,_,$(RUST_TARGET_TRIPLE))
+VELOREN_CARGO_ENV := RUSTC_BOOTSTRAP=1 VELOREN_GIT_VERSION=$(VELOREN_GIT_VERSION) \
+    VELOREN_USERDATA_STRATEGY=executable CARGO_WORKSPACE_DIR=$(VELOREN_SRCDIR)/ \
+    CC_$(VELOREN_TRIPLE)=$(TARGET_RUST_LINKER) AR_$(VELOREN_TRIPLE)=$(RUST_TARGET_AR) \
+    CFLAGS_$(VELOREN_TRIPLE)=-fno-PIC
+# Veloren's release profile asks for fat LTO, which the cross toolchain's
+# precompiled std cannot take part in (its bitcode is not embedded).
+# Frame pointers (std has them too) let the AROS crash handler walk the
+# stack: the panic hook traps so a panic is logged with its call chain.
+VELOREN_CARGO     := $(VELOREN_CARGO_ENV) $(CONTRIB_RUST_CARGO) --config $(VELOREN_CARGO_CONFIG) \
+    --config 'profile.release.lto=false' \
+    --config 'target.$(RUST_TARGET_TRIPLE).rustflags=["-Cforce-frame-pointers=yes"]'
+VELOREN_MANIFEST  := --manifest-path $(VELOREN_SRCDIR)/Cargo.toml
+# The client with the built-in server; no plug-ins (wasmtime), shaderc (the
+# shaders go through naga), egui, Discord, hot reloading or vek's SIMD (the
+# unstable portable_simd API).
+VELOREN_PACKAGES  := -p veloren-voxygen --bin veloren-voxygen \
+    --no-default-features --features singleplayer
+VELOREN_BINDIR    := $(VELOREN_TARGETDIR)/$(RUST_TARGET_TRIPLE)/release
+
+## Sources ###
+
+%fetch mmake=rpg-veloren-fetch archive=$(VELOREN_ARCHIVE) \
+    archive_origins="$(VELOREN_REPOSITORY)" suffixes="tar.gz" \
+    location=$(VELOREN_SOURCEDIR) destination=$(VELOREN_PORTDIR) \
+    patches_specs=$(VELOREN_PATCHSPEC)
+
+%create_patch mmake=rpg-veloren-create-patch \
+    archive=$(VELOREN_ARCHIVE) srcdir=$(VELOREN_ARCHSRCDIR) suffixes="tar.gz" \
+    location=$(VELOREN_SOURCEDIR) destination=$(VELOREN_PORTDIR) \
+    excludes="target Cargo.lock"
+
+# The patched crates: the core and contrib stores (winit, wgpu, cpal, ...
+# are in contrib/development/rust/crates).
+#MM rpg-veloren-crates : rust-crates-config contrib-rust-crates-config
+rpg-veloren-crates :
+	$(Q)$(NOP)
+
+## cargo configuration ###
+
+%rust_cargo_config mmake=rpg-veloren-cargo-config file=$(VELOREN_CARGO_CONFIG) \
+    targetdir=$(VELOREN_TARGETDIR)
+
+## Crates ###
+
+#MM rpg-veloren-cargo-fetch : rpg-veloren-fetch rpg-veloren-crates rpg-veloren-cargo-config
+%rust_cargo_fetch mmake=rpg-veloren-cargo-fetch cargo="$(VELOREN_CARGO)" \
+    manifest="$(VELOREN_MANIFEST)" stamp=$(VELOREN_CRATES_FETCHED) \
+    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="Veloren's" \
+    deps="$(RUST_CRATES_CONFIG) $(CONTRIB_RUST_CRATES_CONFIG) \
+          $(SRCDIR)/contrib/development/rust/contrib-rust.cfg"
+
+## Build ###
+
+#MM rpg-veloren-build : tools-crosstools-rust tools-crosstools-autolibs linklibs-gl \
+#MM     rpg-veloren-cargo-config rpg-veloren-cargo-fetch
+#MM
+rpg-veloren-build :
+	@$(ECHO) "Building   Veloren $(VELOREN_VERSION) for $(RUST_TARGET_TRIPLE)"
+	+$(Q)$(VELOREN_CARGO) build $(VELOREN_MANIFEST) --offline --release --target $(RUST_TARGET_TRIPLE) $(VELOREN_PACKAGES)
+
+#MM
+rpg-veloren-install :
+	%mkdirs_q $(VELOREN_DESTDIR)
+	@$(ECHO) "Stripping  Veloren"
+	$(Q)$(TARGET_STRIP) --strip-unneeded -R.comment -o $(VELOREN_DESTDIR)/Veloren $(VELOREN_BINDIR)/veloren-voxygen
+
+# The game data, next to the program where common/assets looks for it.
+#MM rpg-veloren-assets : rpg-veloren-fetch
+#MM
+rpg-veloren-assets : $(VELOREN_DESTDIR)/assets/.copied
+
+$(VELOREN_DESTDIR)/assets/.copied : $(VELOREN_SRCDIR)/assets
+	@$(ECHO) "Copying    Veloren assets"
+	%mkdirs_q $(VELOREN_DESTDIR)
+	$(Q)$(RM) $(VELOREN_DESTDIR)/assets
+	$(Q)$(CP) -r $(VELOREN_SRCDIR)/assets $(VELOREN_DESTDIR)/assets
+	@$(TOUCH) $@
+
+# The icon sets a 10 MB stack for a start from Wanderer.
+%build_icons mmake=rpg-veloren-icons icons=Veloren \
+    dir=$(VELOREN_DESTDIR) srcdir=$(SRCDIR)/$(CURDIR)/icons
+
+%copy_files_q mmake=rpg-veloren-cpy files="README.md" src=. dst=$(VELOREN_DESTDIR)
+
+#MM
+rpg-veloren-clean :
+	$(RM) $(VELOREN_TARGETDIR) $(VELOREN_CARGO_CONFIG)
+
+%common
