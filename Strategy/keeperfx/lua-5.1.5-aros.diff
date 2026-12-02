@@ -1,0 +1,272 @@
+diff -urN lua-5.1.5.orig/src/lauxlib.c lua-5.1.5/src/lauxlib.c
+--- lua-5.1.5.orig/src/lauxlib.c	2026-11-28 20:40:39.916560116 +0000
++++ lua-5.1.5/src/lauxlib.c	2026-11-28 20:41:09.205690392 +0000
+@@ -226,6 +226,23 @@
+ }
+ 
+ 
++/*
++** Registers the functions of `l' into the table below the `nup' upvalues on
++** the top of the stack, sharing those upvalues, and pops the upvalues.
++*/
++LUALIB_API void luaL_setfuncs (lua_State *L, const luaL_Reg *l, int nup) {
++  luaL_checkstack(L, nup, "too many upvalues");
++  for (; l->name != NULL; l++) {
++    int i;
++    for (i = 0; i < nup; i++)  /* copy upvalues to the top */
++      lua_pushvalue(L, -nup);
++    lua_pushcclosure(L, l->func, nup);  /* closure with those upvalues */
++    lua_setfield(L, -(nup + 2), l->name);
++  }
++  lua_pop(L, nup);  /* remove upvalues */
++}
++
++
+ LUALIB_API void (luaL_register) (lua_State *L, const char *libname,
+                                 const luaL_Reg *l) {
+   luaI_openlib(L, libname, l, 0);
+diff -urN lua-5.1.5.orig/src/lauxlib.h lua-5.1.5/src/lauxlib.h
+--- lua-5.1.5.orig/src/lauxlib.h	2026-11-28 20:40:39.918046316 +0000
++++ lua-5.1.5/src/lauxlib.h	2026-11-28 20:41:09.205548892 +0000
+@@ -41,6 +41,12 @@
+ 
+ LUALIB_API void (luaI_openlib) (lua_State *L, const char *libname,
+                                 const luaL_Reg *l, int nup);
++/* Lua 5.2 library registration, which LuaJIT also provides */
++LUALIB_API void (luaL_setfuncs) (lua_State *L, const luaL_Reg *l, int nup);
++#define luaL_newlibtable(L,l)	\
++  lua_createtable(L, 0, sizeof(l)/sizeof((l)[0]) - 1)
++#define luaL_newlib(L,l)	(luaL_newlibtable(L,l), luaL_setfuncs(L,l,0))
++
+ LUALIB_API void (luaL_register) (lua_State *L, const char *libname,
+                                 const luaL_Reg *l);
+ LUALIB_API int (luaL_getmetafield) (lua_State *L, int obj, const char *e);
+diff -urN lua-5.1.5.orig/src/lbaselib.c lua-5.1.5/src/lbaselib.c
+--- lua-5.1.5.orig/src/lbaselib.c	2026-11-28 20:40:39.916327016 +0000
++++ lua-5.1.5/src/lbaselib.c	2026-11-28 20:41:23.882660179 +0000
+@@ -312,12 +312,35 @@
+ }
+ 
+ 
++/*
++** As in LuaJIT and Lua 5.2 the chunk may be a string as well as a reader
++** function, and an environment for the loaded chunk may be given as the
++** fourth argument. The mode argument is accepted and ignored: text and
++** binary chunks are both always allowed.
++*/
+ static int luaB_load (lua_State *L) {
+   int status;
+-  const char *cname = luaL_optstring(L, 2, "=(load)");
+-  luaL_checktype(L, 1, LUA_TFUNCTION);
+-  lua_settop(L, 3);  /* function, eventual name, plus one reserved slot */
+-  status = lua_load(L, generic_reader, NULL, cname);
++  int hasenv = !lua_isnoneornil(L, 4);
++  if (hasenv) luaL_checktype(L, 4, LUA_TTABLE);
++  if (lua_type(L, 1) == LUA_TSTRING) {
++    size_t l;
++    const char *s = lua_tolstring(L, 1, &l);
++    const char *cname = luaL_optstring(L, 2, s);
++    status = luaL_loadbuffer(L, s, l, cname);
++  }
++  else {
++    const char *cname = luaL_optstring(L, 2, "=(load)");
++    luaL_checktype(L, 1, LUA_TFUNCTION);
++    lua_settop(L, 4);
++    lua_pushnil(L);  /* reserved slot for the reader, index 5 */
++    lua_insert(L, 3);  /* function, name, reserved slot, mode, env */
++    status = lua_load(L, generic_reader, NULL, cname);
++  }
++  if (status == 0 && hasenv) {
++    /* the reader function variant moved the environment up by one slot */
++    lua_pushvalue(L, lua_type(L, 1) == LUA_TSTRING ? 4 : 5);
++    lua_setfenv(L, -2);
++  }
+   return load_aux(L, status);
+ }
+ 
+diff -urN lua-5.1.5.orig/src/lbitlib.c lua-5.1.5/src/lbitlib.c
+--- lua-5.1.5.orig/src/lbitlib.c	1970-01-01 01:00:00.000000000 +0100
++++ lua-5.1.5/src/lbitlib.c	2026-11-28 20:41:09.209828592 +0000
+@@ -0,0 +1,127 @@
++/*
++** Bitwise operations library, with the interface and the semantics of the
++** "bit" library built into LuaJIT (Lua BitOp): arguments are reduced modulo
++** 2^32 and results are signed 32 bit integers.
++** Written for the AROS port of KeeperFX, which runs its LuaJIT scripts on
++** plain Lua 5.1. See Copyright Notice in lua.h
++*/
++
++#include <math.h>
++
++#define lbitlib_c
++#define LUA_LIB
++
++#include "lua.h"
++
++#include "lauxlib.h"
++#include "lualib.h"
++
++
++typedef unsigned int UBits;  /* 32 bits on every AROS target */
++typedef int SBits;
++
++
++/* Reduce a number argument modulo 2^32, as BitOp does. */
++static UBits barg (lua_State *L, int idx) {
++  lua_Number n = luaL_checknumber(L, idx);
++  n = fmod(n, 4294967296.0);
++  if (n < 0) n += 4294967296.0;
++  if (n >= 4294967296.0) n = 0;
++  return (UBits)(long long)n;
++}
++
++static int bret (lua_State *L, UBits b) {
++  lua_pushnumber(L, (lua_Number)(SBits)b);
++  return 1;
++}
++
++static int bit_tobit (lua_State *L) { return bret(L, barg(L, 1)); }
++static int bit_bnot (lua_State *L) { return bret(L, ~barg(L, 1)); }
++
++static int bit_band (lua_State *L) {
++  int i; UBits b = barg(L, 1);
++  for (i = lua_gettop(L); i > 1; i--) b &= barg(L, i);
++  return bret(L, b);
++}
++
++static int bit_bor (lua_State *L) {
++  int i; UBits b = barg(L, 1);
++  for (i = lua_gettop(L); i > 1; i--) b |= barg(L, i);
++  return bret(L, b);
++}
++
++static int bit_bxor (lua_State *L) {
++  int i; UBits b = barg(L, 1);
++  for (i = lua_gettop(L); i > 1; i--) b ^= barg(L, i);
++  return bret(L, b);
++}
++
++/* Only the lower 5 bits of the shift count are used. */
++static int bit_lshift (lua_State *L) {
++  UBits b = barg(L, 1); UBits n = barg(L, 2) & 31;
++  return bret(L, b << n);
++}
++
++static int bit_rshift (lua_State *L) {
++  UBits b = barg(L, 1); UBits n = barg(L, 2) & 31;
++  return bret(L, b >> n);
++}
++
++static int bit_arshift (lua_State *L) {
++  UBits b = barg(L, 1); UBits n = barg(L, 2) & 31;
++  UBits r = b >> n;
++  if (n && (b & 0x80000000u)) r |= ~(0xffffffffu >> n);
++  return bret(L, r);
++}
++
++static int bit_rol (lua_State *L) {
++  UBits b = barg(L, 1); UBits n = barg(L, 2) & 31;
++  return bret(L, n ? (b << n) | (b >> (32 - n)) : b);
++}
++
++static int bit_ror (lua_State *L) {
++  UBits b = barg(L, 1); UBits n = barg(L, 2) & 31;
++  return bret(L, n ? (b >> n) | (b << (32 - n)) : b);
++}
++
++static int bit_bswap (lua_State *L) {
++  UBits b = barg(L, 1);
++  b = (b >> 24) | ((b >> 8) & 0xff00) | ((b & 0xff00) << 8) | (b << 24);
++  return bret(L, b);
++}
++
++static int bit_tohex (lua_State *L) {
++  UBits b = barg(L, 1);
++  SBits n = lua_isnone(L, 2) ? 8 : (SBits)barg(L, 2);
++  const char *hexdigits = "0123456789abcdef";
++  char buf[8];
++  int i;
++  if (n < 0) { n = -n; hexdigits = "0123456789ABCDEF"; }
++  if (n > 8) n = 8;
++  for (i = (int)n; --i >= 0; ) { buf[i] = hexdigits[b & 15]; b >>= 4; }
++  lua_pushlstring(L, buf, (size_t)n);
++  return 1;
++}
++
++
++static const luaL_Reg bitlib[] = {
++  {"tobit", bit_tobit},
++  {"bnot", bit_bnot},
++  {"band", bit_band},
++  {"bor", bit_bor},
++  {"bxor", bit_bxor},
++  {"lshift", bit_lshift},
++  {"rshift", bit_rshift},
++  {"arshift", bit_arshift},
++  {"rol", bit_rol},
++  {"ror", bit_ror},
++  {"bswap", bit_bswap},
++  {"tohex", bit_tohex},
++  {NULL, NULL}
++};
++
++
++LUALIB_API int luaopen_bit (lua_State *L) {
++  luaL_register(L, LUA_BITLIBNAME, bitlib);
++  return 1;
++}
+diff -urN lua-5.1.5.orig/src/linit.c lua-5.1.5/src/linit.c
+--- lua-5.1.5.orig/src/linit.c	2026-11-28 20:40:39.915397816 +0000
++++ lua-5.1.5/src/linit.c	2026-11-28 20:41:09.205825492 +0000
+@@ -23,6 +23,7 @@
+   {LUA_STRLIBNAME, luaopen_string},
+   {LUA_MATHLIBNAME, luaopen_math},
+   {LUA_DBLIBNAME, luaopen_debug},
++  {LUA_BITLIBNAME, luaopen_bit},
+   {NULL, NULL}
+ };
+ 
+diff -urN lua-5.1.5.orig/src/lstrlib.c lua-5.1.5/src/lstrlib.c
+--- lua-5.1.5.orig/src/lstrlib.c	2026-11-28 20:40:39.918601616 +0000
++++ lua-5.1.5/src/lstrlib.c	2026-11-28 20:41:09.206024392 +0000
+@@ -798,7 +798,15 @@
+         }
+         case 's': {
+           size_t l;
+-          const char *s = luaL_checklstring(L, arg, &l);
++          const char *s;
++          if (!lua_isstring(L, arg)) {  /* convert it as tostring() does */
++            luaL_checkany(L, arg);
++            lua_getglobal(L, "tostring");
++            lua_pushvalue(L, arg);
++            lua_call(L, 1, 1);
++            lua_replace(L, arg);
++          }
++          s = luaL_checklstring(L, arg, &l);
+           if (!strchr(form, '.') && l >= 100) {
+             /* no precision and string is too long to be formatted;
+                keep original string */
+diff -urN lua-5.1.5.orig/src/lua.h lua-5.1.5/src/lua.h
+--- lua-5.1.5.orig/src/lua.h	2026-11-28 20:40:39.917430116 +0000
++++ lua-5.1.5/src/lua.h	2026-11-28 20:41:09.205421892 +0000
+@@ -40,6 +40,7 @@
+ 
+ 
+ /* thread status; 0 is OK */
++#define LUA_OK		0	/* as in LuaJIT and Lua 5.2 */
+ #define LUA_YIELD	1
+ #define LUA_ERRRUN	2
+ #define LUA_ERRSYNTAX	3
+diff -urN lua-5.1.5.orig/src/lualib.h lua-5.1.5/src/lualib.h
+--- lua-5.1.5.orig/src/lualib.h	2026-11-28 20:40:39.918808016 +0000
++++ lua-5.1.5/src/lualib.h	2026-11-28 20:41:09.205766992 +0000
+@@ -39,6 +39,9 @@
+ #define LUA_LOADLIBNAME	"package"
+ LUALIB_API int (luaopen_package) (lua_State *L);
+ 
++#define LUA_BITLIBNAME	"bit"
++LUALIB_API int (luaopen_bit) (lua_State *L);
++
+ 
+ /* open all previous libraries */
+ LUALIB_API void (luaL_openlibs) (lua_State *L); 

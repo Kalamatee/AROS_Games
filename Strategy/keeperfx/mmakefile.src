@@ -1,0 +1,634 @@
+# $Id$
+
+#
+#  KeeperFX (https://github.com/dkfans/keeperfx), the open source remake and
+#  fan expansion of Bullfrog's Dungeon Keeper.
+#
+#  The game is built from the upstream release tarball with the AROS patch
+#  applied.  Upstream ships its smaller dependencies as prebuilt Windows/Linux
+#  binaries (dkfans/kfx-deps); none of those can be used here, so the same
+#  libraries are fetched as source and built as private static link libraries
+#  that never leave this port's gen directory:
+#
+#      lua 5.1.5     stands in for LuaJIT, which has no AROS port: it is the
+#                    same language and C API, and the patch adds the LuaJIT
+#                    extras the game and its scripts rely on (the "bit"
+#                    library, load() of strings, luaL_setfuncs(), ...)
+#      enet6         reliable UDP networking
+#      SDL2_net      TCP socket for the JSON API server
+#      libspng       PNG decoding for custom sprites
+#      minizip       zip archives (taken from the zlib source tree)
+#      centijson     JSON, also the backend of the bundled centitoml
+#      astronomy     moon phase calculation
+#
+#  SDL2_mixer is not used: on AROS the patch plays the music, the one-off
+#  samples and the sound of the videos through the OpenAL device of the sound
+#  effects (src/aros_audio.cpp), so the game is a single AHI client.
+#
+#  The data files are not part of this port; see README.md.
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+#MM- ports-game : ports-game-keeperfx
+
+#MM- ports-game-keeperfx : \
+#MM     ports-game-keeperfx-bin \
+#MM     ports-game-keeperfx-data \
+#MM     ports-game-keeperfx-gamedata \
+#MM     ports-game-keeperfx-icons
+
+#MM  ports-game-keeperfx-bin : \
+#MM     includes \
+#MM     linklibs \
+#MM     development-sdl2 \
+#MM     contrib-sdl2-sdl-image \
+#MM     development-libvorbis \
+#MM     contrib-openal-linklib \
+#MM     contrib-openal-library \
+#MM     contrib-ffmpeg \
+#MM     contrib-curl \
+#MM     development-libiconv \
+#MM     ports-game-keeperfx-fetch \
+#MM     ports-game-keeperfx-libs
+
+#MM- ports-game-keeperfx-libs : \
+#MM     ports-game-keeperfx-lua \
+#MM     ports-game-keeperfx-enet6 \
+#MM     ports-game-keeperfx-sdl2net \
+#MM     ports-game-keeperfx-spng \
+#MM     ports-game-keeperfx-minizip \
+#MM     ports-game-keeperfx-centijson \
+#MM     ports-game-keeperfx-astronomy
+
+#MM- ports-game-keeperfx-fetch : \
+#MM     ports-game-keeperfx-fetch-game \
+#MM     ports-game-keeperfx-fetch-lua \
+#MM     ports-game-keeperfx-fetch-enet6 \
+#MM     ports-game-keeperfx-fetch-sdl2net \
+#MM     ports-game-keeperfx-fetch-spng \
+#MM     ports-game-keeperfx-fetch-zlib \
+#MM     ports-game-keeperfx-fetch-centijson \
+#MM     ports-game-keeperfx-fetch-astronomy
+
+#MM  ports-game-keeperfx-lua       : ports-game-keeperfx-fetch-lua
+#MM  ports-game-keeperfx-enet6     : ports-game-keeperfx-fetch-enet6
+#MM  ports-game-keeperfx-sdl2net   : ports-game-keeperfx-fetch-sdl2net development-sdl2
+#MM  ports-game-keeperfx-spng      : ports-game-keeperfx-fetch-spng
+#MM  ports-game-keeperfx-minizip   : ports-game-keeperfx-fetch-zlib
+#MM  ports-game-keeperfx-centijson : ports-game-keeperfx-fetch-centijson
+#MM  ports-game-keeperfx-astronomy : ports-game-keeperfx-fetch-astronomy
+#MM  ports-game-keeperfx-data      : ports-game-keeperfx-fetch-game
+
+TARGETDIR       := $(AROS_CONTRIB)/Games/Strategy/KeeperFX
+
+KFX_VERSION     := 1.4.0
+KFX_PORTSDIR    := $(PORTSDIR)/keeperfx
+# All the archives are kept together: github tag archives are only named
+# after their tag ("v1.4.0.tar.gz"), which says nothing in a shared directory.
+KFX_ARCHIVEDIR  := $(PORTSSOURCEDIR)/keeperfx
+KFX_SRCDIR      := $(KFX_PORTSDIR)/keeperfx-$(KFX_VERSION)
+KFX_LIBDIR      := $(GENDIR)/$(CURDIR)/lib
+
+####################################################################################################
+# fetch the sources
+#
+# A github "archive/refs/tags/<tag>.tar.gz" unpacks into "<repo>-<tag without v>".
+# The libraries that build unmodified have no patch.
+
+%fetch mmake=ports-game-keeperfx-fetch-game archive=v$(KFX_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://dkfans/keeperfx/archive/refs/tags \
+    patches_specs=keeperfx-$(KFX_VERSION)-aros.diff:keeperfx-$(KFX_VERSION):-p1
+
+%create_patch mmake=ports-game-keeperfx-create-patch archive=v$(KFX_VERSION) suffixes="tar.gz" \
+    srcdir=keeperfx-$(KFX_VERSION) location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR)
+
+LUA_VERSION     := 5.1.5
+LUA_SRCDIR      := $(KFX_PORTSDIR)/lua-$(LUA_VERSION)/src
+
+%fetch mmake=ports-game-keeperfx-fetch-lua archive=lua-$(LUA_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=https://www.lua.org/ftp \
+    patches_specs=lua-$(LUA_VERSION)-aros.diff:lua-$(LUA_VERSION):-p1
+
+%create_patch mmake=ports-game-keeperfx-create-patch-lua archive=lua-$(LUA_VERSION) suffixes="tar.gz" \
+    srcdir=lua-$(LUA_VERSION) location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR)
+
+ENET6_VERSION   := 6.1.3
+ENET6_SRCDIR    := $(KFX_PORTSDIR)/enet6-$(ENET6_VERSION)
+
+%fetch mmake=ports-game-keeperfx-fetch-enet6 archive=v$(ENET6_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://SirLynix/enet6/archive/refs/tags \
+    patches_specs=enet6-$(ENET6_VERSION)-aros.diff:enet6-$(ENET6_VERSION):-p1
+
+%create_patch mmake=ports-game-keeperfx-create-patch-enet6 archive=v$(ENET6_VERSION) suffixes="tar.gz" \
+    srcdir=enet6-$(ENET6_VERSION) location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR)
+
+SDL2NET_VERSION := 2.2.0
+SDL2NET_SRCDIR  := $(KFX_PORTSDIR)/SDL2_net-$(SDL2NET_VERSION)
+
+%fetch mmake=ports-game-keeperfx-fetch-sdl2net archive=SDL2_net-$(SDL2NET_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://libsdl-org/SDL_net/releases/download/release-$(SDL2NET_VERSION) \
+    patches_specs=SDL2_net-$(SDL2NET_VERSION)-aros.diff:SDL2_net-$(SDL2NET_VERSION):-p1
+
+%create_patch mmake=ports-game-keeperfx-create-patch-sdl2net archive=SDL2_net-$(SDL2NET_VERSION) suffixes="tar.gz" \
+    srcdir=SDL2_net-$(SDL2NET_VERSION) location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR)
+
+SPNG_VERSION    := 0.7.4
+SPNG_SRCDIR     := $(KFX_PORTSDIR)/libspng-$(SPNG_VERSION)/spng
+
+%fetch mmake=ports-game-keeperfx-fetch-spng archive=v$(SPNG_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://randy408/libspng/archive/refs/tags
+
+# Only contrib/minizip is used; the game links the system zlib.
+ZLIB_VERSION    := 1.3.1
+MINIZIP_SRCDIR  := $(KFX_PORTSDIR)/zlib-$(ZLIB_VERSION)/contrib/minizip
+
+%fetch mmake=ports-game-keeperfx-fetch-zlib archive=v$(ZLIB_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://madler/zlib/archive/refs/tags
+
+CENTIJSON_VERSION := 0.0.1
+CENTIJSON_SRCDIR  := $(KFX_PORTSDIR)/centijson-$(CENTIJSON_VERSION)/src
+
+%fetch mmake=ports-game-keeperfx-fetch-centijson archive=v$(CENTIJSON_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://mity/centijson/archive/refs/tags
+
+ASTRONOMY_VERSION := 2.1.19
+ASTRONOMY_SRCDIR  := $(KFX_PORTSDIR)/astronomy-$(ASTRONOMY_VERSION)/source/c
+
+%fetch mmake=ports-game-keeperfx-fetch-astronomy archive=v$(ASTRONOMY_VERSION) suffixes="tar.gz" \
+    location=$(KFX_ARCHIVEDIR) destination=$(KFX_PORTSDIR) \
+    archive_origins=github://cosinekitty/astronomy/archive/refs/tags
+
+####################################################################################################
+# private link libraries
+#
+# Each one gets its own object directory: the object layout is flat, and
+# several of these libraries have a "list.c" or a "compress.c" of their own.
+
+KFX_NOWARN      := $(NOWARN_UNUSED_VARIABLE) $(NOWARN_UNUSED_BUT_SET_VARIABLE) $(NOWARN_UNUSED_FUNCTION) \
+                   $(NOWARN_MISLEADING_INDENTATION) $(NOWARN_IMPLICIT_FALLTHROUGH) \
+                   $(NOWARN_FORMAT_TRUNCATION) $(NOWARN_STRINGOP_TRUNCATION) $(NOWARN_SIGN_COMPARE)
+KFX_OPTFLAGS    := -O2 -ffp-contract=off
+
+LUA_FILES       := lapi lcode ldebug ldo ldump lfunc lgc llex lmem lobject lopcodes lparser \
+                   lstate lstring ltable ltm lundump lvm lzio lauxlib lbaselib ldblib liolib \
+                   lmathlib loslib ltablib lstrlib loadlib linit lbitlib
+
+%build_linklib mmake=ports-game-keeperfx-lua libname=kfxlua libdir=$(KFX_LIBDIR) \
+    files="$(addprefix $(LUA_SRCDIR)/,$(LUA_FILES))" objdir=$(GENDIR)/$(CURDIR)/lua \
+    cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+ENET6_FILES     := address callbacks compress host list packet peer protocol unix
+ENET6_CPPFLAGS  := -I$(ENET6_SRCDIR)/include -D__BSD_VISIBLE=1 -DHAS_SOCKLEN_T=1 -DHAS_MSGHDR_FLAGS=1 \
+                   -DHAS_GETADDRINFO=1 -DHAS_GETNAMEINFO=1 -DHAS_INET_PTON=1 -DHAS_INET_NTOP=1
+
+%build_linklib mmake=ports-game-keeperfx-enet6 libname=kfxenet6 libdir=$(KFX_LIBDIR) \
+    files="$(addprefix $(ENET6_SRCDIR)/src/,$(ENET6_FILES))" objdir=$(GENDIR)/$(CURDIR)/enet6 \
+    cppflags="$(CPPFLAGS) $(ENET6_CPPFLAGS)" cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+SDL2NET_FILES   := SDLnet SDLnetTCP SDLnetUDP SDLnetselect
+SDL2NET_CPPFLAGS := -I$(AROS_INCLUDES)/SDL2 -D__BSD_VISIBLE=1
+
+%build_linklib mmake=ports-game-keeperfx-sdl2net libname=kfxSDL2_net libdir=$(KFX_LIBDIR) \
+    files="$(addprefix $(SDL2NET_SRCDIR)/,$(SDL2NET_FILES))" objdir=$(GENDIR)/$(CURDIR)/sdl2net \
+    cppflags="$(CPPFLAGS) $(SDL2NET_CPPFLAGS)" cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+%build_linklib mmake=ports-game-keeperfx-spng libname=kfxspng libdir=$(KFX_LIBDIR) \
+    files="$(SPNG_SRCDIR)/spng" objdir=$(GENDIR)/$(CURDIR)/spng \
+    cppflags="$(CPPFLAGS) -DSPNG_STATIC=1" cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+# AROS has no fopen64() family; its off_t is 64 bit anyway.
+%build_linklib mmake=ports-game-keeperfx-minizip libname=kfxminizip libdir=$(KFX_LIBDIR) \
+    files="$(addprefix $(MINIZIP_SRCDIR)/,unzip ioapi)" objdir=$(GENDIR)/$(CURDIR)/minizip \
+    cppflags="$(CPPFLAGS) -DIOAPI_NO_64 -DNOUNCRYPT" cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+%build_linklib mmake=ports-game-keeperfx-centijson libname=kfxjson libdir=$(KFX_LIBDIR) \
+    files="$(addprefix $(CENTIJSON_SRCDIR)/,json json-dom json-ptr value)" \
+    objdir=$(GENDIR)/$(CURDIR)/centijson cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+# Only the moon phase is asked for, so whole seconds are precise enough (the
+# library knows how to read a finer clock on Unix and Windows only).
+%build_linklib mmake=ports-game-keeperfx-astronomy libname=kfxastronomy libdir=$(KFX_LIBDIR) \
+    files="$(ASTRONOMY_SRCDIR)/astronomy" objdir=$(GENDIR)/$(CURDIR)/astronomy \
+    cppflags="$(CPPFLAGS) -DASTRONOMY_ENGINE_WHOLE_SECOND" \
+    cflags="$(CFLAGS) $(KFX_OPTFLAGS) $(KFX_NOWARN)"
+
+####################################################################################################
+# build the game
+#
+# The file list is the one in upstream's linux.mk plus aros_net.c and
+# aros_audio.cpp, which the patch adds.  (The sources do not exist until the fetch has run, so they
+# cannot be collected with a wildcard.)
+
+KFX_CFILES := \
+    aros_net \
+    actionpt \
+    api \
+    ariadne \
+    ariadne_edge \
+    ariadne_findcache \
+    ariadne_naviheap \
+    ariadne_navitree \
+    ariadne_points \
+    ariadne_regions \
+    ariadne_tringls \
+    ariadne_wallhug \
+    bflib_basics \
+    bflib_coroutine \
+    bflib_cpu \
+    bflib_crash \
+    bflib_dernc \
+    bflib_fileio \
+    bflib_filelst \
+    bflib_guibtns \
+    bflib_keybrd \
+    bflib_math \
+    bflib_netsession \
+    net_exchange_common \
+    net_exchange_gameplay \
+    net_main \
+    net_lobby \
+    bflib_planar \
+    bflib_render \
+    bflib_render_gpoly \
+    bflib_render_trig \
+    bflib_sound \
+    bflib_sprfnt \
+    bflib_string \
+    bflib_video \
+    bflib_vidraw \
+    bflib_vidraw_spr_norm \
+    bflib_vidraw_spr_onec \
+    bflib_vidraw_spr_remp \
+    bflib_vidsurface \
+    button_snapping \
+    config \
+    config_campaigns \
+    config_creature \
+    config_crtrmodel \
+    config_crtrstates \
+    config_keeperfx \
+    config_lenses \
+    config_magic \
+    config_mods \
+    config_objects \
+    config_players \
+    config_powerhands \
+    config_rules \
+    config_settings \
+    config_slabsets \
+    config_strings \
+    config_terrain \
+    config_cubes \
+    config_textures \
+    config_trapdoor \
+    config_spritecolors \
+    console_cmd \
+    custom_sprites \
+    creature_battle \
+    creature_control \
+    creature_graphics \
+    creature_groups \
+    creature_instances \
+    creature_jobs \
+    creature_senses \
+    creature_states \
+    creature_states_barck \
+    creature_states_combt \
+    creature_states_gardn \
+    creature_states_guard \
+    creature_states_hero \
+    creature_states_lair \
+    creature_states_mood \
+    creature_states_pray \
+    creature_states_prisn \
+    creature_states_rsrch \
+    creature_states_scavn \
+    creature_states_spdig \
+    creature_states_tortr \
+    creature_states_train \
+    creature_states_tresr \
+    creature_states_wrshp \
+    cursor_tag \
+    dungeon_data \
+    dungeon_stats \
+    engine_arrays \
+    engine_camera \
+    local_camera \
+    engine_lenses \
+    engine_redraw \
+    engine_render \
+    engine_textures \
+    front_credits \
+    front_easter \
+    front_fmvids \
+    front_highscore \
+    front_input \
+    front_landview \
+    front_landview_multiplayer \
+    front_lvlstats \
+    front_network \
+    front_simple \
+    front_torture \
+    frontmenu_select \
+    frontmenu_ingame_evnt \
+    frontmenu_ingame_map \
+    frontmenu_ingame_opts \
+    frontmenu_ingame_tabs \
+    frontmenu_net \
+    frontmenu_options \
+    frontmenu_saves \
+    frontmenu_specials \
+    game_heap \
+    game_legacy \
+    game_loop \
+    game_lghtshdw \
+    game_merge \
+    game_saves \
+    gui_boxmenu \
+    gui_draw \
+    gui_frontbtns \
+    gui_frontmenu \
+    gui_msgs \
+    gui_parchment \
+    gui_tooltips \
+    gui_topmsg \
+    highscores \
+    kjm_input \
+    lens_api \
+    config_effects \
+    light_data \
+    lua_api \
+    lua_api_lens \
+    lua_api_map \
+    lua_api_player \
+    lua_api_room \
+    lua_api_things \
+    lua_api_slabs \
+    lua_base \
+    lua_api_camera \
+    lua_cfg_funcs \
+    lua_params \
+    lua_triggers \
+    lua_utils \
+    lvl_filesdk1 \
+    lvl_script \
+    lvl_script_commands \
+    lvl_script_commands_old \
+    lvl_script_lib \
+    lvl_script_conditions \
+    lvl_script_value \
+    magic_powers \
+    main_game \
+    map_blocks \
+    map_columns \
+    map_ceiling \
+    map_data \
+    map_events \
+    map_locations \
+    map_utils \
+    moonphase \
+    net_checksums \
+    net_game \
+    net_holepunch \
+    net_matchmaking \
+    net_lan \
+    net_input_lag \
+    packets \
+    packets_cheats \
+    packets_input \
+    packets_misc \
+    player_compchecks \
+    player_compevents \
+    player_complookup \
+    config_compp \
+    player_compprocs \
+    player_comptask \
+    player_computer \
+    player_data \
+    player_instances \
+    player_utils \
+    power_hand \
+    power_process \
+    power_specials \
+    room_data \
+    room_entrance \
+    room_garden \
+    room_graveyard \
+    room_jobs \
+    room_lair \
+    room_library \
+    room_list \
+    room_scavenge \
+    room_treasure \
+    room_util \
+    room_workshop \
+    roomspace \
+    roomspace_detection \
+    roomspace_prediction \
+    scrcapt \
+    slab_data \
+    sounds \
+    spdigger_stack \
+    tasks_list \
+    thing_corpses \
+    thing_creature \
+    thing_data \
+    thing_doors \
+    thing_effects \
+    thing_factory \
+    thing_list \
+    thing_navigate \
+    thing_objects \
+    thing_physics \
+    thing_shots \
+    thing_stats \
+    thing_traps \
+    value_util \
+    vidfade \
+    vidmode
+
+KFX_CXXFILES := \
+    aros_audio \
+    bflib_datetm \
+    bflib_enet \
+    net_portforward \
+    bflib_fmvids \
+    bflib_input_joyst \
+    bflib_inputctrl \
+    bflib_main \
+    bflib_mouse \
+    bflib_mshandler \
+    bflib_mspointer \
+    bflib_netsp \
+    bflib_sndlib \
+    engine_render_data \
+    front_lvlstats_data \
+    front_torture_data \
+    frontend \
+    frontmenu_ingame_evnt_data \
+    frontmenu_ingame_opts_data \
+    frontmenu_ingame_tabs_data \
+    frontmenu_net_data \
+    frontmenu_options_data \
+    frontmenu_saves_data \
+    frontmenu_select_data \
+    gui_soundmsgs \
+    kfx/lense/DisplacementEffect \
+    kfx/lense/FlyeyeEffect \
+    kfx/lense/LensEffect \
+    kfx/lense/LensManager \
+    kfx/lense/LuaLensEffect \
+    kfx/lense/MistEffect \
+    kfx/lense/OverlayEffect \
+    kfx/lense/PaletteEffect \
+    linux \
+    main \
+    net_resync \
+    player_computer_data \
+    spritesheet \
+    vidmode_data
+
+KFX_CFILES      := $(addprefix $(KFX_SRCDIR)/src/,$(KFX_CFILES)) \
+                   $(KFX_SRCDIR)/deps/centitoml/toml_api
+KFX_CXXFILES    := $(addprefix $(KFX_SRCDIR)/src/,$(KFX_CXXFILES))
+
+KFX_VERDEFS     := $(KFX_SRCDIR)/src/ver_defs.h
+
+# -DDEBUG and BFDEBUG_LEVEL=0 are what upstream's linux.mk builds with.
+# -ffp-contract=off keeps the simulation bit-identical between platforms,
+# which the lockstep multiplayer depends on.
+KFX_CPPFLAGS    := -DDEBUG -DBFDEBUG_LEVEL=0 -DSPNG_STATIC=1 -D__BSD_VISIBLE=1 \
+                   -I$(KFX_SRCDIR)/src \
+                   -I$(KFX_SRCDIR)/deps/centitoml \
+                   -I$(LUA_SRCDIR) \
+                   -I$(ENET6_SRCDIR)/include \
+                   -I$(SDL2NET_SRCDIR)/include -I$(AROS_INCLUDES)/SDL2 \
+                   -I$(SPNG_SRCDIR) \
+                   -I$(MINIZIP_SRCDIR)/include \
+                   -I$(CENTIJSON_SRCDIR) \
+                   -I$(ASTRONOMY_SRCDIR)
+# -fsigned-char: the game is written for x86, where plain char is signed. It
+# keeps -1 in char fields all over its data tables and compares chars with
+# negative numbers; where char is unsigned (ARM, RISC-V, PowerPC) the tables
+# do not even compile ("narrowing conversion of '-1' from 'int' to 'char'").
+KFX_CFLAGS      := $(KFX_OPTFLAGS) $(KFX_NOWARN) $(NOWARN_UNKNOWN_PRAGMAS) -fsigned-char
+
+# libiconv (wanted by SDL2 and FFmpeg) is installed in the contrib SDK.
+USER_LDFLAGS    := -L$(KFX_LIBDIR) -L$(AROS_CONTRIB_LIB)
+
+# The game includes <SDL2/SDL_net.h> and <minizip/unzip.h>; neither library
+# installs its headers that way from its source tree.
+KFX_HDRDIRS     := $(SDL2NET_SRCDIR)/include/SDL2 $(MINIZIP_SRCDIR)/include/minizip
+
+$(SDL2NET_SRCDIR)/include/SDL2/SDL_net.h : $(SDL2NET_SRCDIR)/SDL_net.h
+	@$(MKDIR) $(dir $@)
+	@$(CP) $< $@
+
+$(MINIZIP_SRCDIR)/include/minizip/%.h : $(MINIZIP_SRCDIR)/%.h
+	@$(MKDIR) $(dir $@)
+	@$(CP) $< $@
+
+$(KFX_VERDEFS) : $(SRCDIR)/$(CURDIR)/mmakefile.src
+	@$(ECHO) "Generating $(notdir $@)..."
+	@$(ECHO) "#define VER_MAJOR   $(word 1,$(subst ., ,$(KFX_VERSION)))"    > $@
+	@$(ECHO) "#define VER_MINOR   $(word 2,$(subst ., ,$(KFX_VERSION)))"   >> $@
+	@$(ECHO) "#define VER_RELEASE $(word 3,$(subst ., ,$(KFX_VERSION)))"   >> $@
+	@$(ECHO) "#define VER_BUILD   0"                                       >> $@
+	@$(ECHO) "#define VER_STRING  \"$(KFX_VERSION).0 AROS\""               >> $@
+	@$(ECHO) "#define PACKAGE_SUFFIX  \"AROS\""                            >> $@
+	@$(ECHO) "#define GIT_REVISION  \"v$(KFX_VERSION)\""                   >> $@
+
+#MM
+ports-game-keeperfx-genfiles : $(KFX_VERDEFS) \
+    $(SDL2NET_SRCDIR)/include/SDL2/SDL_net.h \
+    $(addprefix $(MINIZIP_SRCDIR)/include/minizip/,unzip.h ioapi.h)
+
+#MM  ports-game-keeperfx-genfiles : ports-game-keeperfx-fetch
+#MM  ports-game-keeperfx-bin : ports-game-keeperfx-genfiles
+
+%build_prog mmake=ports-game-keeperfx-bin progname=keeperfx targetdir=$(TARGETDIR) \
+    files="$(KFX_CFILES)" cxxfiles="$(KFX_CXXFILES)" nix=yes \
+    cppflags="$(CPPFLAGS) $(KFX_CPPFLAGS)" \
+    cflags="$(CFLAGS) $(KFX_CFLAGS)" \
+    cxxflags="$(CXXFLAGS) $(KFX_CFLAGS) -std=gnu++20 $(CFLAGS_EXCEPTIONS)" \
+    uselibs="kfxlua kfxenet6 kfxSDL2_net kfxspng kfxminizip kfxjson kfxastronomy \
+             avformat avcodec swresample avutil va surfacetrack \
+             curl ssl crypto brotlidec brotlicommon zstd \
+             vorbisfile vorbis ogg SDL2_image png jpeg SDL2 openal \
+             iconv bz2 lzma z atomic miami net pthread"
+
+####################################################################################################
+# game files that come straight from the source tree (upstream's package.mk
+# copies the same ones); everything else has to be supplied, see README.md.
+
+#MM
+ports-game-keeperfx-data :
+	@$(ECHO) "Copying    KeeperFX configuration, campaigns and levels..."
+	@$(MKDIR) $(TARGETDIR)/fxdata $(TARGETDIR)/creatrs $(TARGETDIR)/campgns \
+	    $(TARGETDIR)/levels $(TARGETDIR)/mods
+	@$(CP) $(KFX_SRCDIR)/config/keeperfx.cfg $(TARGETDIR)/
+	@$(CP) -r $(KFX_SRCDIR)/config/fxdata/. $(TARGETDIR)/fxdata/
+	@$(CP) -r $(KFX_SRCDIR)/config/creatrs/. $(TARGETDIR)/creatrs/
+	@$(CP) -r $(KFX_SRCDIR)/config/mods/. $(TARGETDIR)/mods/
+	@$(CP) -r $(KFX_SRCDIR)/campgns/. $(TARGETDIR)/campgns/
+	@$(CP) -r $(KFX_SRCDIR)/levels/. $(TARGETDIR)/levels/
+	@$(CP) $(SRCDIR)/$(CURDIR)/README.md $(TARGETDIR)/README.md
+
+####################################################################################################
+# the rest of the game data, when the builder has it
+#
+# The graphics, sounds and music cannot be built or fetched here: they are the
+# official KeeperFX release package completed with the files it needs from an
+# original Dungeon Keeper (see README.md). When KEEPERFX_DATADIR, in the
+# environment or on the make command line, names a directory holding such a
+# data set, it is copied over the installed game, without the Windows
+# programs and the configuration file the package also contains. Without it
+# the target does nothing.
+
+#MM
+ports-game-keeperfx-gamedata :
+ifneq ($(KEEPERFX_DATADIR),)
+	@if [ -d "$(KEEPERFX_DATADIR)/data" ] ; then \
+	    $(ECHO) "Copying    KeeperFX game data from $(KEEPERFX_DATADIR)..." ; \
+	    $(MKDIR) $(TARGETDIR) ; \
+	    ( cd "$(KEEPERFX_DATADIR)" && tar cf - \
+	        --exclude='*.exe' --exclude='*.dll' --exclude='*.DLL' --exclude='*.map' \
+	        --exclude='*.jpg' --exclude='launch.sh' --exclude='./keeperfx.cfg' . ) \
+	    | ( cd $(TARGETDIR) && tar xf - ) ; \
+	else \
+	    $(ECHO) "KEEPERFX_DATADIR ($(KEEPERFX_DATADIR)) has no data directory: no game data copied" ; \
+	fi
+else
+	@$(ECHO) "KEEPERFX_DATADIR is not set: only the files from the KeeperFX source tree are installed"
+endif
+
+#MM  ports-game-keeperfx-gamedata : ports-game-keeperfx-data
+
+####################################################################################################
+# icon, made from the one in the source tree
+
+$(KFX_PORTSDIR)/keeperfx.info.src : $(SRCDIR)/$(CURDIR)/keeperfx.info.src
+	@$(CP) $< $@
+
+#MM ports-game-keeperfx-iconsrc : ports-game-keeperfx-fetch-game
+#MM
+ports-game-keeperfx-iconsrc : $(KFX_PORTSDIR)/keeperfx.info.src
+
+%build_icons mmake=ports-game-keeperfx-icons icons=keeperfx dir=$(TARGETDIR) \
+    srcdir=$(KFX_PORTSDIR) image=keeperfx-$(KFX_VERSION)/res/keeperfx_icon064-08bpp.png
+#MM ports-game-keeperfx-icons : ports-game-keeperfx-iconsrc
+
+#MM
+ports-game-keeperfx-clean :
+	$(RM) $(TARGETDIR)
+	$(RM) $(GENDIR)/$(CURDIR)
+
+%common

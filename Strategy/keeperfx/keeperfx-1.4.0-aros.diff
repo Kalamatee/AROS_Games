@@ -1,0 +1,1419 @@
+diff --git a/src/aros_audio.cpp b/src/aros_audio.cpp
+new file mode 100644
+index 0000000..e44fbca
+--- /dev/null
++++ b/src/aros_audio.cpp
+@@ -0,0 +1,817 @@
++/******************************************************************************/
++// Free implementation of Bullfrog's Dungeon Keeper strategy game.
++/******************************************************************************/
++/** @file aros_audio.cpp
++ *     Music, one-off samples and video sound through OpenAL, for AROS.
++ * @par Purpose:
++ *     Implements aros_audio.h on the OpenAL context of the sound effects.
++ * @par Comment:
++ *     Music is decoded with libvorbisfile by a thread that keeps a few buffers
++ *     queued on a streaming source. The file is read into memory when it is
++ *     loaded, so the thread does no file I/O. One-off samples and video sound
++ *     are played from the game's own thread.
++ *     All the sources here are listener relative, at the listener's position:
++ *     where the game puts its sound effects does not move them.
++ * @par  Copying and copyrights:
++ *     This program is free software; you can redistribute it and/or modify
++ *     it under the terms of the GNU General Public License as published by
++ *     the Free Software Foundation; either version 2 of the License, or
++ *     (at your option) any later version.
++ */
++/******************************************************************************/
++#ifdef __AROS__
++
++#include "pre_inc.h"
++#include "aros_audio.h"
++
++#include <AL/al.h>
++#include <AL/alc.h>
++#include <vorbis/vorbisfile.h>
++
++#include <chrono>
++#include <condition_variable>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <mutex>
++#include <thread>
++#include <vector>
++
++#include "post_inc.h"
++
++struct Mix_Music {
++    std::shared_ptr<std::vector<unsigned char>> data;
++};
++
++struct Mix_Chunk {
++    ALuint buffer;
++    int volume;
++};
++
++namespace {
++
++using file_data = std::shared_ptr<std::vector<unsigned char>>;
++using steady_clock = std::chrono::steady_clock;
++
++file_data read_file(const char * fname) {
++    FILE * f = fopen(fname, "rb");
++    if (f == nullptr) {
++        return nullptr;
++    }
++    auto data = std::make_shared<std::vector<unsigned char>>();
++    unsigned char block[65536];
++    size_t got;
++    while ((got = fread(block, 1, sizeof(block), f)) > 0) {
++        data->insert(data->end(), block, block + got);
++    }
++    fclose(f);
++    return data;
++}
++
++ALuint make_source() {
++    ALuint source = 0;
++    alGenSources(1, &source);
++    if (alGetError() != AL_NO_ERROR) {
++        return 0;
++    }
++    alSourcei(source, AL_SOURCE_RELATIVE, AL_TRUE);
++    alSource3f(source, AL_POSITION, 0.0f, 0.0f, 0.0f);
++    alSourcef(source, AL_ROLLOFF_FACTOR, 0.0f);
++    return source;
++}
++
++/******************************************************************************/
++// Ogg Vorbis from memory
++
++struct memory_reader {
++    file_data data;
++    size_t pos = 0;
++};
++
++size_t mem_read(void * ptr, size_t size, size_t nmemb, void * datasource) {
++    auto reader = static_cast<memory_reader *>(datasource);
++    if (size == 0) {
++        return 0;
++    }
++    const size_t left = reader->data->size() - reader->pos;
++    size_t count = left / size;
++    if (count > nmemb) {
++        count = nmemb;
++    }
++    memcpy(ptr, reader->data->data() + reader->pos, count * size);
++    reader->pos += count * size;
++    return count;
++}
++
++int mem_seek(void * datasource, ogg_int64_t offset, int whence) {
++    auto reader = static_cast<memory_reader *>(datasource);
++    ogg_int64_t base = 0;
++    if (whence == SEEK_CUR) {
++        base = (ogg_int64_t)reader->pos;
++    } else if (whence == SEEK_END) {
++        base = (ogg_int64_t)reader->data->size();
++    }
++    const ogg_int64_t target = base + offset;
++    if (target < 0 || target > (ogg_int64_t)reader->data->size()) {
++        return -1;
++    }
++    reader->pos = (size_t)target;
++    return 0;
++}
++
++long mem_tell(void * datasource) {
++    return (long)static_cast<memory_reader *>(datasource)->pos;
++}
++
++const ov_callbacks mem_callbacks = { mem_read, mem_seek, nullptr, mem_tell };
++
++/******************************************************************************/
++// The music player
++
++const int MUSIC_BUFFERS = 4;
++const int MUSIC_BUFFER_FRAMES = 4096;
++const auto MUSIC_TICK = std::chrono::milliseconds(15);
++
++struct music_player {
++    std::thread thread;
++    std::mutex mutex;
++    std::condition_variable wake;      // for the thread
++    std::condition_variable stopped;   // for whoever waits for it to stop
++    bool quit = false;
++
++    // requests, written by the game's thread
++    file_data pending;                 // the track to start
++    int pending_loops = 0;
++    bool stop_request = false;
++    bool paused = false;
++    float volume = 1.0f;
++    bool fading = false;
++    steady_clock::time_point fade_start;
++    int fade_ms = 0;
++
++    // state, written by the player thread
++    bool active = false;               // a track is loaded, or about to be
++    bool stopped_on_request = false;
++
++    void (SDLCALL * finished)(void) = nullptr;
++};
++
++music_player * g_player = nullptr;
++std::mutex g_api_mutex;                // serialises what is not the music thread
++bool g_audio_open = false;
++int g_init_flags = 0;
++int g_music_volume = MIX_MAX_VOLUME;
++
++struct playing_track {
++    memory_reader reader;
++    OggVorbis_File vf;
++    bool open = false;
++    bool at_end = false;
++    int loops = 0;
++    int channels = 2;
++    int rate = 44100;
++    int queued = 0;
++
++    void close() {
++        if (open) {
++            ov_clear(&vf);
++            open = false;
++        }
++    }
++};
++
++// Decodes up to one buffer; false when the track has nothing more to give.
++bool fill_buffer(playing_track & track, ALuint buffer, std::vector<short> & pcm) {
++    const size_t wanted = (size_t)MUSIC_BUFFER_FRAMES * track.channels * sizeof(short);
++    size_t have = 0;
++    pcm.resize(wanted / sizeof(short));
++    while (have < wanted && !track.at_end) {
++        int bitstream = 0;
++        const long got = ov_read(&track.vf, (char *)pcm.data() + have, (int)(wanted - have), 0, 2, 1, &bitstream);
++        if (got > 0) {
++            have += (size_t)got;
++        } else if (got == 0) {
++            // end of the file: -1 loops forever, as in SDL_mixer
++            if (track.loops != 0 && ov_pcm_seek(&track.vf, 0) == 0) {
++                if (track.loops > 0) {
++                    track.loops--;
++                }
++            } else {
++                track.at_end = true;
++            }
++        } else if (got != OV_HOLE) {
++            track.at_end = true;
++        }
++    }
++    if (have == 0) {
++        return false;
++    }
++    alBufferData(buffer, track.channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16, pcm.data(), (ALsizei)have, track.rate);
++    return alGetError() == AL_NO_ERROR;
++}
++
++void music_thread(music_player * player) {
++    ALuint source = make_source();
++    ALuint buffers[MUSIC_BUFFERS] = {};
++    alGenBuffers(MUSIC_BUFFERS, buffers);
++    std::vector<ALuint> free_buffers(buffers, buffers + MUSIC_BUFFERS);
++    std::vector<short> pcm;
++    playing_track track;
++    bool was_paused = false;
++
++    const auto unload = [&]() {
++        alSourceStop(source);
++        alSourcei(source, AL_BUFFER, 0); // releases the queue
++        free_buffers.assign(buffers, buffers + MUSIC_BUFFERS);
++        track.close();
++        track.queued = 0;
++        alGetError();
++    };
++
++    std::unique_lock<std::mutex> lock(player->mutex);
++    while (!player->quit) {
++        bool ended = false;
++
++        if (player->stop_request) {
++            unload();
++            player->pending = nullptr;
++            player->stop_request = false;
++            player->fading = false;
++            player->paused = false;
++            player->active = false;
++            player->stopped_on_request = true;
++            player->stopped.notify_all();
++        }
++
++        if (player->pending) {
++            unload();
++            track.reader.data = std::move(player->pending);
++            track.reader.pos = 0;
++            track.loops = player->pending_loops;
++            track.at_end = false;
++            player->pending = nullptr;
++            if (ov_open_callbacks(&track.reader, &track.vf, nullptr, 0, mem_callbacks) == 0) {
++                const vorbis_info * info = ov_info(&track.vf, -1);
++                track.channels = info->channels;
++                track.rate = (int)info->rate;
++                track.open = true;
++                was_paused = false;
++            } else {
++                ended = true; // Mix_LoadMUS() accepted it, so this should not happen
++            }
++        }
++
++        if (track.open) {
++            float gain = player->volume;
++            if (player->fading) {
++                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(steady_clock::now() - player->fade_start).count();
++                if (elapsed >= player->fade_ms) {
++                    ended = true;
++                    gain = 0.0f;
++                } else {
++                    gain *= 1.0f - float(elapsed) / float(player->fade_ms);
++                }
++            }
++            alSourcef(source, AL_GAIN, gain);
++
++            if (player->paused != was_paused) {
++                if (player->paused) {
++                    alSourcePause(source);
++                } else {
++                    alSourcePlay(source);
++                }
++                was_paused = player->paused;
++            }
++
++            if (!player->paused && !ended) {
++                ALint processed = 0;
++                alGetSourcei(source, AL_BUFFERS_PROCESSED, &processed);
++                while (processed-- > 0) {
++                    ALuint buffer = 0;
++                    alSourceUnqueueBuffers(source, 1, &buffer);
++                    if (alGetError() == AL_NO_ERROR) {
++                        free_buffers.push_back(buffer);
++                        track.queued--;
++                    }
++                }
++                while (!free_buffers.empty() && !track.at_end) {
++                    const ALuint buffer = free_buffers.back();
++                    if (!fill_buffer(track, buffer, pcm)) {
++                        break;
++                    }
++                    free_buffers.pop_back();
++                    alSourceQueueBuffers(source, 1, &buffer);
++                    track.queued++;
++                }
++                ALint state = 0;
++                alGetSourcei(source, AL_SOURCE_STATE, &state);
++                if (track.queued > 0 && state != AL_PLAYING) {
++                    alSourcePlay(source); // the start, or an underrun
++                } else if (track.queued == 0 && track.at_end) {
++                    ended = true;
++                }
++                alGetError();
++            }
++        }
++
++        if (ended) {
++            // The track played to its end or faded out: tell the game from here.
++            unload();
++            player->fading = false;
++            player->paused = false;
++            player->active = false;
++            player->stopped_on_request = false;
++            player->stopped.notify_all();
++            const auto finished = player->finished;
++            if (finished) {
++                lock.unlock();
++                finished();
++                lock.lock();
++            }
++            continue;
++        }
++
++        if (track.open) {
++            player->wake.wait_for(lock, MUSIC_TICK);
++        } else {
++            player->wake.wait(lock, [&] { return player->quit || player->pending || player->stop_request; });
++        }
++    }
++    unload();
++    alDeleteBuffers(MUSIC_BUFFERS, buffers);
++    if (source != 0) {
++        alDeleteSources(1, &source);
++    }
++    alGetError();
++}
++
++// Stops the music and waits until the player has let go of it. True when
++// that stopped a track (rather than finding nothing playing).
++bool halt_music() {
++    music_player * player = g_player;
++    if (player == nullptr) {
++        return false;
++    }
++    std::unique_lock<std::mutex> lock(player->mutex);
++    if (!player->active) {
++        return false;
++    }
++    player->stop_request = true;
++    player->wake.notify_all();
++    player->stopped.wait(lock, [&] { return !player->active; });
++    return player->stopped_on_request;
++}
++
++/******************************************************************************/
++// The channel for one-off samples
++
++ALuint g_channel_source = 0;
++Mix_Chunk * g_channel_chunk = nullptr;
++
++void halt_channel() {
++    if (g_channel_source != 0) {
++        alSourceStop(g_channel_source);
++        alSourcei(g_channel_source, AL_BUFFER, 0);
++        alGetError();
++    }
++    g_channel_chunk = nullptr;
++}
++
++uint32_t le32(const unsigned char * p) { return p[0] | (p[1] << 8) | (p[2] << 16) | ((uint32_t)p[3] << 24); }
++uint16_t le16(const unsigned char * p) { return (uint16_t)(p[0] | (p[1] << 8)); }
++
++// Loads the samples of a RIFF WAVE file into an OpenAL buffer. Everything
++// that is not 8 or 16 bit PCM already is converted to 16 bit.
++bool load_wave(const std::vector<unsigned char> & file, ALuint buffer) {
++    if (file.size() < 12 || memcmp(file.data(), "RIFF", 4) != 0 || memcmp(file.data() + 8, "WAVE", 4) != 0) {
++        SDL_SetError("not a RIFF WAVE file");
++        return false;
++    }
++    int format_tag = 0, channels = 0, bits = 0;
++    uint32_t rate = 0;
++    const unsigned char * samples = nullptr;
++    size_t samples_size = 0;
++    size_t pos = 12;
++    while (pos + 8 <= file.size()) {
++        const unsigned char * chunk = file.data() + pos;
++        size_t size = le32(chunk + 4);
++        if (size > file.size() - pos - 8) {
++            size = file.size() - pos - 8; // truncated file
++        }
++        if (memcmp(chunk, "fmt ", 4) == 0 && size >= 16) {
++            format_tag = le16(chunk + 8);
++            channels = le16(chunk + 10);
++            rate = le32(chunk + 12);
++            bits = le16(chunk + 22);
++            if (format_tag == 0xFFFE && size >= 26) {
++                format_tag = le16(chunk + 32); // WAVE_FORMAT_EXTENSIBLE: the sub-format
++            }
++        } else if (memcmp(chunk, "data", 4) == 0) {
++            samples = chunk + 8;
++            samples_size = size;
++        }
++        pos += 8 + size + (size & 1);
++    }
++    if (samples == nullptr || rate == 0 || (channels != 1 && channels != 2)) {
++        SDL_SetError("WAVE file has no usable format or data");
++        return false;
++    }
++    const bool is_pcm = (format_tag == 1);
++    const bool is_float = (format_tag == 3 && bits == 32);
++    if (is_pcm && (bits == 8 || bits == 16)) {
++        const ALenum format = (bits == 8)
++            ? (channels == 1 ? AL_FORMAT_MONO8 : AL_FORMAT_STEREO8)
++            : (channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16);
++        const size_t frame = (size_t)channels * (bits / 8);
++        alBufferData(buffer, format, samples, (ALsizei)(samples_size - samples_size % frame), (ALsizei)rate);
++    } else if ((is_pcm && (bits == 24 || bits == 32)) || is_float) {
++        const size_t bytes = bits / 8;
++        const size_t count = samples_size / bytes;
++        std::vector<short> converted(count - count % channels);
++        for (size_t i = 0; i < converted.size(); i++) {
++            const unsigned char * p = samples + i * bytes;
++            if (is_float) {
++                float value;
++                memcpy(&value, p, sizeof(value));
++                if (value > 1.0f) value = 1.0f;
++                if (value < -1.0f) value = -1.0f;
++                converted[i] = (short)(value * 32767.0f);
++            } else {
++                converted[i] = (short)le16(p + bytes - 2); // the two most significant bytes
++            }
++        }
++        alBufferData(buffer, channels == 1 ? AL_FORMAT_MONO16 : AL_FORMAT_STEREO16,
++            converted.data(), (ALsizei)(converted.size() * sizeof(short)), (ALsizei)rate);
++    } else {
++        SDL_SetError("unsupported WAVE format %d with %d bits", format_tag, bits);
++        return false;
++    }
++    if (alGetError() != AL_NO_ERROR) {
++        SDL_SetError("OpenAL did not take the sample data");
++        return false;
++    }
++    return true;
++}
++
++/******************************************************************************/
++// The video sound queue
++
++ALuint g_queue_source = 0;
++bool g_queue_open = false;
++
++void queue_reclaim(bool all) {
++    ALint count = 0;
++    if (all) {
++        alSourceStop(g_queue_source);
++    }
++    alGetSourcei(g_queue_source, AL_BUFFERS_PROCESSED, &count);
++    while (count-- > 0) {
++        ALuint buffer = 0;
++        alSourceUnqueueBuffers(g_queue_source, 1, &buffer);
++        if (alGetError() == AL_NO_ERROR) {
++            alDeleteBuffers(1, &buffer);
++        }
++    }
++    alGetError();
++}
++
++} // local
++
++/******************************************************************************/
++
++extern "C" int Mix_Init(int flags) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    g_init_flags |= (flags & MIX_INIT_OGG);
++    return g_init_flags;
++}
++
++extern "C" void Mix_Quit(void) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    g_init_flags = 0;
++}
++
++extern "C" int Mix_OpenAudio(int, Uint16, int, int) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (g_audio_open) {
++        return 0;
++    }
++    if (alcGetCurrentContext() == nullptr) {
++        return SDL_SetError("there is no OpenAL context to play through");
++    }
++    alGetError();
++    g_channel_source = make_source();
++    g_player = new music_player();
++    g_player->volume = float(g_music_volume) / MIX_MAX_VOLUME;
++    g_player->thread = std::thread(music_thread, g_player);
++    g_audio_open = true;
++    return 0;
++}
++
++extern "C" void Mix_CloseAudio(void) {
++    halt_music();
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (!g_audio_open) {
++        return;
++    }
++    {
++        std::lock_guard<std::mutex> lock(g_player->mutex);
++        g_player->quit = true;
++        g_player->wake.notify_all();
++    }
++    g_player->thread.join();
++    delete g_player;
++    g_player = nullptr;
++    halt_channel();
++    if (g_channel_source != 0) {
++        alDeleteSources(1, &g_channel_source);
++        g_channel_source = 0;
++    }
++    alGetError();
++    g_audio_open = false;
++}
++
++extern "C" int Mix_QuerySpec(int * frequency, Uint16 * format, int * channels) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (!g_audio_open) {
++        SDL_SetError("the audio device is not open");
++        return 0;
++    }
++    if (frequency) *frequency = 44100;
++    if (format) *format = MIX_DEFAULT_FORMAT;
++    if (channels) *channels = 2;
++    return 1;
++}
++
++extern "C" int Mix_ReserveChannels(int num) {
++    return num;
++}
++
++extern "C" Mix_Music * Mix_LoadMUS(const char * file) {
++    auto data = read_file(file);
++    if (!data) {
++        SDL_SetError("cannot open the file");
++        return nullptr;
++    }
++    // Make sure the player will be able to decode it
++    memory_reader reader;
++    reader.data = data;
++    OggVorbis_File vf;
++    if (ov_open_callbacks(&reader, &vf, nullptr, 0, mem_callbacks) != 0) {
++        SDL_SetError("not an Ogg Vorbis file (the only music format supported on AROS)");
++        return nullptr;
++    }
++    ov_clear(&vf);
++    auto music = new Mix_Music();
++    music->data = std::move(data);
++    return music;
++}
++
++extern "C" void Mix_FreeMusic(Mix_Music * music) {
++    // The player keeps its own reference to the file data, so this never has
++    // to wait for it: the game frees its music from the finished hook, which
++    // can be running on the player's thread.
++    delete music;
++}
++
++extern "C" int Mix_PlayMusic(Mix_Music * music, int loops) {
++    if (music == nullptr) {
++        return SDL_SetError("no music given");
++    }
++    music_player * player = g_player;
++    if (player == nullptr) {
++        return SDL_SetError("the audio device is not open");
++    }
++    // Whatever plays is stopped first and reported as finished before this
++    // returns: the game relies on that order.
++    if (halt_music() && player->finished) {
++        player->finished();
++    }
++    std::lock_guard<std::mutex> lock(player->mutex);
++    player->pending = music->data;
++    player->pending_loops = loops;
++    player->fading = false;
++    player->paused = false;
++    player->active = true;
++    player->wake.notify_all();
++    return 0;
++}
++
++extern "C" int Mix_HaltMusic(void) {
++    music_player * player = g_player;
++    if (halt_music() && player->finished) {
++        player->finished();
++    }
++    return 0;
++}
++
++extern "C" void Mix_PauseMusic(void) {
++    music_player * player = g_player;
++    if (player == nullptr) return;
++    std::lock_guard<std::mutex> lock(player->mutex);
++    player->paused = true;
++    player->wake.notify_all();
++}
++
++extern "C" void Mix_ResumeMusic(void) {
++    music_player * player = g_player;
++    if (player == nullptr) return;
++    std::lock_guard<std::mutex> lock(player->mutex);
++    player->paused = false;
++    player->wake.notify_all();
++}
++
++extern "C" int Mix_FadeOutMusic(int ms) {
++    music_player * player = g_player;
++    if (player == nullptr) return 0;
++    std::lock_guard<std::mutex> lock(player->mutex);
++    if (!player->active) {
++        return 0;
++    }
++    if (!player->fading) {
++        player->fading = true;
++        player->fade_start = steady_clock::now();
++        player->fade_ms = (ms > 0) ? ms : 1;
++        player->wake.notify_all();
++    }
++    return 1;
++}
++
++extern "C" Mix_Fading Mix_FadingMusic(void) {
++    music_player * player = g_player;
++    if (player == nullptr) return MIX_NO_FADING;
++    std::lock_guard<std::mutex> lock(player->mutex);
++    return (player->active && player->fading) ? MIX_FADING_OUT : MIX_NO_FADING;
++}
++
++extern "C" int Mix_VolumeMusic(int volume) {
++    const int previous = g_music_volume;
++    if (volume < 0) {
++        return previous;
++    }
++    if (volume > MIX_MAX_VOLUME) {
++        volume = MIX_MAX_VOLUME;
++    }
++    g_music_volume = volume;
++    music_player * player = g_player;
++    if (player != nullptr) {
++        std::lock_guard<std::mutex> lock(player->mutex);
++        player->volume = float(volume) / MIX_MAX_VOLUME;
++    }
++    return previous;
++}
++
++extern "C" void Mix_HookMusicFinished(void (SDLCALL * music_finished)(void)) {
++    music_player * player = g_player;
++    if (player == nullptr) return;
++    std::lock_guard<std::mutex> lock(player->mutex);
++    player->finished = music_finished;
++}
++
++/******************************************************************************/
++
++extern "C" Mix_Chunk * Mix_LoadWAV(const char * file) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (!g_audio_open) {
++        SDL_SetError("the audio device is not open");
++        return nullptr;
++    }
++    const auto data = read_file(file);
++    if (!data) {
++        SDL_SetError("cannot open the file");
++        return nullptr;
++    }
++    ALuint buffer = 0;
++    alGetError();
++    alGenBuffers(1, &buffer);
++    if (alGetError() != AL_NO_ERROR) {
++        SDL_SetError("cannot create an OpenAL buffer");
++        return nullptr;
++    }
++    if (!load_wave(*data, buffer)) {
++        alDeleteBuffers(1, &buffer);
++        alGetError();
++        return nullptr;
++    }
++    auto chunk = new Mix_Chunk();
++    chunk->buffer = buffer;
++    chunk->volume = MIX_MAX_VOLUME;
++    return chunk;
++}
++
++extern "C" void Mix_FreeChunk(Mix_Chunk * chunk) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (chunk == nullptr) {
++        return;
++    }
++    if (chunk == g_channel_chunk) {
++        halt_channel();
++    }
++    alDeleteBuffers(1, &chunk->buffer);
++    alGetError();
++    delete chunk;
++}
++
++extern "C" int Mix_PlayChannel(int channel, Mix_Chunk * chunk, int loops) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (chunk == nullptr || g_channel_source == 0 || channel > 0) {
++        SDL_SetError("no sample, or no channel to play it on");
++        return -1;
++    }
++    halt_channel();
++    alSourcei(g_channel_source, AL_BUFFER, (ALint)chunk->buffer);
++    alSourcei(g_channel_source, AL_LOOPING, (loops == -1) ? AL_TRUE : AL_FALSE);
++    alSourcef(g_channel_source, AL_GAIN, float(chunk->volume) / MIX_MAX_VOLUME);
++    alSourcePlay(g_channel_source);
++    if (alGetError() != AL_NO_ERROR) {
++        SDL_SetError("OpenAL could not play the sample");
++        return -1;
++    }
++    g_channel_chunk = chunk;
++    return 0;
++}
++
++extern "C" int Mix_HaltChannel(int) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    halt_channel();
++    return 0;
++}
++
++extern "C" int Mix_Playing(int) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (g_channel_source == 0) {
++        return 0;
++    }
++    ALint state = 0;
++    alGetSourcei(g_channel_source, AL_SOURCE_STATE, &state);
++    alGetError();
++    return (state == AL_PLAYING) ? 1 : 0;
++}
++
++extern "C" int Mix_VolumeChunk(Mix_Chunk * chunk, int volume) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (chunk == nullptr) {
++        return -1;
++    }
++    const int previous = chunk->volume;
++    if (volume >= 0) {
++        chunk->volume = (volume > MIX_MAX_VOLUME) ? MIX_MAX_VOLUME : volume;
++        if (chunk == g_channel_chunk && g_channel_source != 0) {
++            alSourcef(g_channel_source, AL_GAIN, float(chunk->volume) / MIX_MAX_VOLUME);
++            alGetError();
++        }
++    }
++    return previous;
++}
++
++/******************************************************************************/
++
++extern "C" void aros_audioq_open(void) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    g_queue_open = true;
++    if (g_queue_source == 0 && alcGetCurrentContext() != nullptr) {
++        alGetError();
++        g_queue_source = make_source();
++    }
++}
++
++extern "C" void aros_audioq_queue(const void * samples, unsigned int bytes) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    bytes -= bytes % (AROS_AUDIOQ_CHANNELS * sizeof(short));
++    if (!g_queue_open || g_queue_source == 0 || bytes == 0) {
++        return;
++    }
++    queue_reclaim(false);
++    ALuint buffer = 0;
++    alGenBuffers(1, &buffer);
++    alBufferData(buffer, AL_FORMAT_STEREO16, samples, (ALsizei)bytes, AROS_AUDIOQ_FREQUENCY);
++    if (alGetError() != AL_NO_ERROR) {
++        if (buffer != 0) {
++            alDeleteBuffers(1, &buffer);
++            alGetError();
++        }
++        return;
++    }
++    alSourceQueueBuffers(g_queue_source, 1, &buffer);
++    ALint state = 0;
++    alGetSourcei(g_queue_source, AL_SOURCE_STATE, &state);
++    if (state != AL_PLAYING) {
++        alSourcePlay(g_queue_source);
++    }
++    alGetError();
++}
++
++extern "C" void aros_audioq_close(void) {
++    std::lock_guard<std::mutex> guard(g_api_mutex);
++    if (g_queue_source != 0) {
++        if (alcGetCurrentContext() != nullptr) {
++            queue_reclaim(true);
++            alDeleteSources(1, &g_queue_source);
++            alGetError();
++        }
++        g_queue_source = 0;
++    }
++    g_queue_open = false;
++}
++
++#endif // __AROS__
+diff --git a/src/aros_audio.h b/src/aros_audio.h
+new file mode 100644
+index 0000000..7302b70
+--- /dev/null
++++ b/src/aros_audio.h
+@@ -0,0 +1,101 @@
++/******************************************************************************/
++// Free implementation of Bullfrog's Dungeon Keeper strategy game.
++/******************************************************************************/
++/** @file aros_audio.h
++ *     Music, one-off samples and video sound through OpenAL, for AROS.
++ * @par Purpose:
++ *     Stands in for <SDL2/SDL_mixer.h> and for the SDL audio queue the video
++ *     player uses, with the part of their interfaces the game calls.
++ * @par Comment:
++ *     On other systems the game plays its sound effects through OpenAL, its
++ *     music and one-off samples through SDL_mixer and the sound of its videos
++ *     through an SDL audio device of its own, and the system mixes the three.
++ *     On AROS each of them would be a separate claim on the sound card, which
++ *     AHI's Music unit gives to one program at a time. Here everything goes
++ *     through the OpenAL device the sound effects already use, so the game
++ *     is a single AHI client. See aros_audio.cpp.
++ * @par  Copying and copyrights:
++ *     This program is free software; you can redistribute it and/or modify
++ *     it under the terms of the GNU General Public License as published by
++ *     the Free Software Foundation; either version 2 of the License, or
++ *     (at your option) any later version.
++ */
++/******************************************************************************/
++#ifndef AROS_AUDIO_H
++#define AROS_AUDIO_H
++
++#include <SDL2/SDL.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/******************************************************************************/
++/* The SDL_mixer interface, as far as the game uses it. */
++
++#define MIX_MAX_VOLUME      128
++#define MIX_DEFAULT_FORMAT  AUDIO_S16SYS
++
++enum {
++    MIX_INIT_FLAC = 0x01,
++    MIX_INIT_MOD  = 0x02,
++    MIX_INIT_MP3  = 0x08,
++    MIX_INIT_OGG  = 0x10,
++};
++
++typedef enum {
++    MIX_NO_FADING,
++    MIX_FADING_OUT,
++    MIX_FADING_IN
++} Mix_Fading;
++
++typedef struct Mix_Music Mix_Music;
++typedef struct Mix_Chunk Mix_Chunk;
++
++#define Mix_GetError SDL_GetError
++
++/** Only Ogg Vorbis music is supported: the returned flags never include MIX_INIT_MP3. */
++int Mix_Init(int flags);
++void Mix_Quit(void);
++/** Needs the game's OpenAL context to be current; the format arguments are ignored. */
++int Mix_OpenAudio(int frequency, Uint16 format, int channels, int chunksize);
++void Mix_CloseAudio(void);
++int Mix_QuerySpec(int *frequency, Uint16 *format, int *channels);
++int Mix_ReserveChannels(int num);
++
++Mix_Music *Mix_LoadMUS(const char *file);
++void Mix_FreeMusic(Mix_Music *music);
++int Mix_PlayMusic(Mix_Music *music, int loops);
++int Mix_HaltMusic(void);
++void Mix_PauseMusic(void);
++void Mix_ResumeMusic(void);
++int Mix_FadeOutMusic(int ms);
++Mix_Fading Mix_FadingMusic(void);
++int Mix_VolumeMusic(int volume);
++void Mix_HookMusicFinished(void (SDLCALL *music_finished)(void));
++
++/** PCM and IEEE float WAV files. */
++Mix_Chunk *Mix_LoadWAV(const char *file);
++void Mix_FreeChunk(Mix_Chunk *chunk);
++/** There is one channel, which is all the game uses (MIX_SPEECH_CHANNEL). */
++int Mix_PlayChannel(int channel, Mix_Chunk *chunk, int loops);
++int Mix_HaltChannel(int channel);
++int Mix_Playing(int channel);
++int Mix_VolumeChunk(Mix_Chunk *chunk, int volume);
++
++/******************************************************************************/
++/* The sound of a video: 16 bit stereo samples queued as they are decoded. */
++
++#define AROS_AUDIOQ_FREQUENCY 44100
++#define AROS_AUDIOQ_CHANNELS  2
++
++/** Always succeeds: without an OpenAL context the samples are dropped. */
++void aros_audioq_open(void);
++void aros_audioq_queue(const void *samples, unsigned int bytes);
++void aros_audioq_close(void);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif // AROS_AUDIO_H
+diff --git a/src/aros_net.c b/src/aros_net.c
+new file mode 100644
+index 0000000..b74f556
+--- /dev/null
++++ b/src/aros_net.c
+@@ -0,0 +1,63 @@
++/******************************************************************************/
++// Free implementation of Bullfrog's Dungeon Keeper strategy game.
++/******************************************************************************/
++/** @file aros_net.c
++ *     bsdsocket.library handling for AROS.
++ * @par Purpose:
++ *     Opens the TCP/IP stack's library for the networking code (ENet and
++ *     SDL_net, which both use the SocketBase defined here).
++ * @par Comment:
++ *     The usual way to get SocketBase is libnet's start-up code, but that
++ *     refuses to start the program at all when no TCP/IP stack is running.
++ *     The game is fully playable without a network, so the library is opened
++ *     here instead and SocketBase is left NULL when it is not there; the
++ *     networking libraries then fail to initialise and the game reports
++ *     multiplayer as unavailable.
++ * @par  Copying and copyrights:
++ *     This program is free software; you can redistribute it and/or modify
++ *     it under the terms of the GNU General Public License as published by
++ *     the Free Software Foundation; either version 2 of the License, or
++ *     (at your option) any later version.
++ */
++/******************************************************************************/
++#ifdef __AROS__
++
++#include <proto/exec.h>
++#include <proto/socket.h>
++#include <bsdsocket/socketbasetags.h>
++#include <utility/tagitem.h>
++#include <errno.h>
++#include <stdlib.h>
++
++struct Library *SocketBase = NULL;
++
++static void aros_net_close(void)
++{
++    if (SocketBase != NULL) {
++        CloseLibrary(SocketBase);
++        SocketBase = NULL;
++    }
++}
++
++/**
++ * Opens bsdsocket.library for the calling task, which has to be the one
++ * that does all the networking later: a library base, and every socket made
++ * through it, belongs to the task that opened it.
++ * @return Nonzero when a TCP/IP stack is available.
++ */
++int aros_net_open(void)
++{
++    if (SocketBase != NULL) {
++        return 1;
++    }
++    SocketBase = OpenLibrary("bsdsocket.library", 4);
++    if (SocketBase == NULL) {
++        return 0;
++    }
++    // Socket errors are to be reported through this task's errno
++    SocketBaseTags(SBTM_SETVAL(SBTC_ERRNOPTR(sizeof(errno))), (IPTR)&errno, TAG_END);
++    atexit(aros_net_close);
++    return 1;
++}
++
++#endif /* __AROS__ */
+diff --git a/src/bflib_basics.c b/src/bflib_basics.c
+index 51aac0b..9083156 100644
+--- a/src/bflib_basics.c
++++ b/src/bflib_basics.c
+@@ -29,6 +29,7 @@
+ 
+ #include "bflib_datetm.h"
+ #include "bflib_fileio.h"
++#include "platform.h"
+ #include "post_inc.h"
+ 
+ 
+@@ -309,6 +310,15 @@ int LbErrorLogSetup(const char *directory, const char *filename, TbBool flag)
+   }
+   char log_filename[DISKPATH_SIZE];
+   int result;
++#ifdef __AROS__
++  // Started from read-only media: the log cannot be made in the current
++  // directory, which stays the game's own (see aros_choose_directories()).
++  if (aros_writable_directory() != NULL) {
++    if (snprintf(log_filename, DISKPATH_SIZE, "%s/%s", aros_writable_directory(), filename) >= DISKPATH_SIZE) {
++      return -1;
++    }
++  } else
++#endif
+   if ( LbFileMakeFullPath(true, directory, filename, log_filename, DISKPATH_SIZE) != 1 ) {
+     return -1;
+   }
+diff --git a/src/bflib_crash.c b/src/bflib_crash.c
+index 00545f3..1ff2a46 100644
+--- a/src/bflib_crash.c
++++ b/src/bflib_crash.c
+@@ -25,7 +25,7 @@
+ #include "bflib_crash.h"
+ #include <signal.h>
+ #include <stdarg.h>
+-#if !defined(_WIN32)
++#if !defined(_WIN32) && !defined(__AROS__)
+ #define BF_POSIX_CRASH 1
+ #endif
+ #if defined(_WIN32)
+@@ -97,7 +97,7 @@ static const char* sigstr(int s)
+ #ifdef SIGPWR
+     case SIGPWR : return "Power failure restart (System V)";
+ #endif
+-#else
++#elif defined(SIGBREAK)
+     case SIGBREAK : return "Ctrl-Break (Win32)";
+ #endif
+     }
+@@ -592,7 +592,7 @@ void LbErrorParachuteInstall(void)
+ #ifdef SIGSYS
+     signal(SIGSYS,ctrl_handler);
+ #endif
+-#else
++#elif defined(SIGBREAK)
+     signal(SIGBREAK,ctrl_handler);
+ #endif
+ #endif
+diff --git a/src/bflib_fmvids.cpp b/src/bflib_fmvids.cpp
+index 2f6d1c9..295f9a6 100644
+--- a/src/bflib_fmvids.cpp
++++ b/src/bflib_fmvids.cpp
+@@ -24,6 +24,9 @@ extern "C" {
+ #include "thread.hpp"
+ #include <vector>
+ #include <SDL2/SDL.h>
++#ifdef __AROS__
++#include "aros_audio.h"
++#endif
+ #include "post_inc.h"
+ 
+ namespace {
+@@ -323,7 +326,11 @@ struct movie_t {
+ 			swr_free(&m_resampler);
+ 		}
+ 		if (m_audio_device > 0) {
++#ifdef __AROS__
++			aros_audioq_close();
++#else
+ 			SDL_CloseAudioDevice(m_audio_device);
++#endif
+ 			m_audio_device = 0;
+ 		}
+ 	}
+@@ -359,6 +366,19 @@ struct movie_t {
+ 	}
+ 
+ 	void open_audio_device() {
++#ifdef __AROS__
++        // The sound goes to the OpenAL device of the sound effects rather than
++        // to an SDL audio device of its own (see aros_audio.h).
++        if (!flag_is_set(m_flags, SMK_NoSound))
++        {
++            aros_audioq_open();
++            m_audio_device = 1;
++            m_output_audio_channels = AROS_AUDIOQ_CHANNELS;
++            m_output_audio_frequency = AROS_AUDIOQ_FREQUENCY;
++            m_output_audio_format = AV_SAMPLE_FMT_S16;
++            m_output_audio_layout = channels_to_ffmpeg_layout(AROS_AUDIOQ_CHANNELS);
++        }
++#else
+         if (!flag_is_set(m_flags, SMK_NoSound))
+         {
+             SDL_AudioSpec desired, obtained;
+@@ -380,6 +400,7 @@ struct movie_t {
+             m_output_audio_format = sdl_to_ffmpeg_format(obtained.format);
+             m_output_audio_layout = channels_to_ffmpeg_layout(obtained.channels);
+         }
++#endif
+ 	}
+ 
+ 	void find_stream_info() {
+@@ -512,8 +533,12 @@ struct movie_t {
+ #endif
+ 			m_frame->nb_samples
+ 		);
++#ifdef __AROS__
++		aros_audioq_queue(buffer, num_samples * sample_size);
++#else
+ 		SDL_QueueAudio(m_audio_device, buffer, num_samples * sample_size);
+ 		SDL_PauseAudioDevice(m_audio_device, 0);
++#endif
+ 		av_freep(&buffer);
+ 	}
+ 
+diff --git a/src/bflib_sndlib.cpp b/src/bflib_sndlib.cpp
+index f6457bb..6c99ae5 100644
+--- a/src/bflib_sndlib.cpp
++++ b/src/bflib_sndlib.cpp
+@@ -9,7 +9,11 @@
+ #include <AL/alc.h>
+ #include <AL/alext.h>
+ #include <SDL2/SDL.h>
++#ifdef __AROS__
++#include "aros_audio.h" // SDL_mixer's interface on OpenAL
++#else
+ #include <SDL2/SDL_mixer.h>
++#endif
+ #include <cstddef>
+ #include <cstdint>
+ #include <memory>
+diff --git a/src/config.c b/src/config.c
+index 4b537b7..0900e72 100644
+--- a/src/config.c
++++ b/src/config.c
+@@ -42,6 +42,7 @@
+ #include "front_simple.h"
+ #include "scrcapt.h"
+ #include "vidmode.h"
++#include "platform.h"
+ #include "post_inc.h"
+ 
+ #ifdef __cplusplus
+@@ -1281,10 +1282,19 @@ char *prepare_file_path_buf_mod(char *dst, int dst_size, const char *mod_dir, sh
+   case FGrp_Save:
+       mdir=keeper_runtime_directory;
+       sdir="save";
++#ifdef __AROS__
++      // started from read-only media: see aros_choose_directories()
++      if (aros_writable_directory() != NULL)
++          mdir=aros_writable_directory();
++#endif
+       break;
+   case FGrp_SShots:
+       mdir=keeper_runtime_directory;
+       sdir="scrshots";
++#ifdef __AROS__
++      if (aros_writable_directory() != NULL)
++          mdir=aros_writable_directory();
++#endif
+       break;
+   case FGrp_StdSound:
+       mdir=keeper_runtime_directory;
+diff --git a/src/frontmenu_options.c b/src/frontmenu_options.c
+index 5cfcb8d..9fc27b9 100644
+--- a/src/frontmenu_options.c
++++ b/src/frontmenu_options.c
+@@ -43,7 +43,11 @@
+ #include "sounds.h"
+ #include "post_inc.h"
+ 
++#ifdef __AROS__
++#include "aros_audio.h" // SDL_mixer's interface on OpenAL
++#else
+ #include <SDL2/SDL_mixer.h>
++#endif
+ 
+ #ifdef __cplusplus
+ extern "C" {
+diff --git a/src/linux.cpp b/src/linux.cpp
+index a0087e2..3867d07 100644
+--- a/src/linux.cpp
++++ b/src/linux.cpp
+@@ -15,8 +15,68 @@
+ #include <unistd.h>
+ #include <fnmatch.h>
+ 
++#ifdef __AROS__
++extern "C" int aros_net_open(void); // aros_net.c
++
++// Where the game writes when its own directory cannot be written to.
++#define AROS_FALLBACK_DIRECTORY "/T/KeeperFX"
++
++static char aros_writable_dir[sizeof(AROS_FALLBACK_DIRECTORY)] = "";
++
++/**
++ * The directory for the files the game creates (saved games, settings, high
++ * scores, screenshots), when that is not the game's own directory.
++ * @return The directory, or NULL when the game's directory is writable.
++ */
++extern "C" const char * aros_writable_directory(void)
++{
++    return (aros_writable_dir[0] != '\0') ? aros_writable_dir : nullptr;
++}
++
++/**
++ * Makes the game's directory the current one, wherever the Shell happened to
++ * be: the game looks for all its data relative to the current directory (its
++ * runtime directory is "." and INSTALL_PATH is "./"), and writes there too.
++ * A game started from read-only media (a live CD) cannot write there: the
++ * data is still read from the game's directory, but the files the game
++ * creates (the log, saved games, settings, high scores, screenshots) go to
++ * T:KeeperFX instead, which lasts until the next boot.
++ */
++static void aros_choose_directories(void)
++{
++    static const char probe_name[] = "keeperfx.writetest";
++    if (chdir("/PROGDIR") != 0) {
++        fprintf(stderr, "keeperfx: cannot change to the program directory\n");
++    }
++    FILE * probe = fopen(probe_name, "wb");
++    if (probe != nullptr) {
++        fclose(probe);
++        remove(probe_name);
++        return;
++    }
++    struct stat sb;
++    mkdir(AROS_FALLBACK_DIRECTORY, 0755);
++    if (stat(AROS_FALLBACK_DIRECTORY, &sb) == 0 && S_ISDIR(sb.st_mode)) {
++        strcpy(aros_writable_dir, AROS_FALLBACK_DIRECTORY);
++        // The game expects these to exist, as they do in its own directory
++        mkdir(AROS_FALLBACK_DIRECTORY "/save", 0755);
++        mkdir(AROS_FALLBACK_DIRECTORY "/scrshots", 0755);
++    } else {
++        fprintf(stderr, "keeperfx: the program directory is read-only and %s cannot be used\n", AROS_FALLBACK_DIRECTORY);
++    }
++}
++
++// The software renderer and the level loader keep large buffers on the stack;
++// the AROS startup code allocates a stack of this size before main() runs.
++extern "C" { unsigned long __stack = 8 * 1024 * 1024; }
++#endif
++
+ extern "C" const char * get_os_version() {
++#ifdef __AROS__
++    return "AROS";
++#else
+     return "Linux";
++#endif
+ }
+ 
+ extern "C" const void * get_image_base()
+@@ -168,5 +228,10 @@ extern "C" void LbFileFindEnd(TbFileFind * ff)
+ }
+ 
+ extern "C" int main(int argc, char *argv[]) {
++#ifdef __AROS__
++	aros_choose_directories();
++	// Multiplayer needs a TCP/IP stack; everything else works without one.
++	aros_net_open();
++#endif
+ 	return kfxmain(argc, argv);
+ }
+diff --git a/src/lvl_script_commands.h b/src/lvl_script_commands.h
+index 3493f16..e4316a4 100644
+--- a/src/lvl_script_commands.h
++++ b/src/lvl_script_commands.h
+@@ -22,7 +22,11 @@ extern "C" {
+ 
+ 
+ #include "lvl_script_lib.h"
++#ifdef __AROS__
++#include "aros_audio.h" // SDL_mixer's interface on OpenAL
++#else
+ #include <SDL2/SDL_mixer.h>
++#endif
+ 
+ extern const struct CommandDesc command_desc[];
+ extern const struct CommandDesc dk1_command_desc[];
+diff --git a/src/net_lobby.c b/src/net_lobby.c
+index 9ce3410..1ba5063 100644
+--- a/src/net_lobby.c
++++ b/src/net_lobby.c
+@@ -256,12 +256,17 @@ TbError LbNetwork_Create(char *, char *plyr_name, uint32_t *plyr_num, void *optn
+             task->ipv4_port = ipv4_port;
+             task->ipv6_port = ipv6_port;
+             snprintf(task->host_name, sizeof(task->host_name), "%s", plyr_name);
++#ifdef __AROS__
++            // See matchmaking_connect_async(): the websocket stays on the main task.
++            matchmaking_create_thread(task);
++#else
+             SDL_Thread *thread = SDL_CreateThread(matchmaking_create_thread, "matchmaking_host", task);
+             if (thread != NULL) {
+                 SDL_DetachThread(thread);
+             } else {
+                 free(task);
+             }
++#endif
+         }
+     }
+     netstate.my_id = SERVER_ID;
+diff --git a/src/net_matchmaking.c b/src/net_matchmaking.c
+index 270dae4..1131a6b 100644
+--- a/src/net_matchmaking.c
++++ b/src/net_matchmaking.c
+@@ -197,17 +197,28 @@ static int websocket_receive(char *response_buffer, size_t buffer_size, int time
+             int time_remaining = (int)(timeout_deadline - SDL_GetTicks());
+             if (time_remaining <= 0)
+                 return 0;
++#ifndef __AROS__
+             fd_set readable_sockets;
+             FD_ZERO(&readable_sockets);
+             FD_SET(raw_socket, &readable_sockets);
+             struct timeval timeout_value = { time_remaining / 1000, (time_remaining % 1000) * 1000 };
+             if (select((int)raw_socket + 1, &readable_sockets, NULL, NULL, &timeout_value) <= 0)
+                 return 0;
++#endif
+         }
+ 
+         size_t bytes_received = 0;
+         const struct curl_ws_frame *websocket_frame = NULL;
+         CURLcode curl_result = curl_ws_recv(curl_handle, response_buffer, buffer_size - 1, &bytes_received, &websocket_frame);
++#ifdef __AROS__
++        // The socket was made through libcurl's own bsdsocket.library base, so
++        // it cannot be waited on from here: ask libcurl again until the
++        // deadline has passed.
++        if (curl_result == CURLE_AGAIN && timeout_ms > 0) {
++            SDL_Delay(10);
++            continue;
++        }
++#endif
+         if (curl_result == CURLE_AGAIN)
+             return 0;
+         if (curl_result != CURLE_OK) {
+@@ -327,6 +338,12 @@ void matchmaking_connect_async(void)
+         return;
+     matchmaking_init();
+     resolve_public_ips_async();
++#ifdef __AROS__
++    // A bsdsocket.library socket can only be used by the task that made it,
++    // and the websocket opened here is used by the main task from now on.
++    matchmaking_connect_thread(NULL);
++    return;
++#endif
+     SDL_Thread *thread = SDL_CreateThread(matchmaking_connect_thread, "matchmaking", NULL);
+     if (thread) {
+         SDL_DetachThread(thread);
+diff --git a/src/net_portforward.cpp b/src/net_portforward.cpp
+index 34dc1b5..0ffcadc 100644
+--- a/src/net_portforward.cpp
++++ b/src/net_portforward.cpp
+@@ -21,6 +21,21 @@
+ #include "bflib_basics.h"
+ #include "bflib_datetm.h"
+ 
++#ifdef __AROS__
++// There is no miniupnpc or libnatpmp for AROS: no mapping is requested from
++// the router, so hosting from behind NAT needs the port forwarded by hand.
++#include "post_inc.h"
++
++int port_forward_add_mapping(uint16_t port) {
++    LbNetLog("Port forwarding: UPnP and NAT-PMP are not available on AROS, forward UDP port %u manually\n", (unsigned)port);
++    return 0;
++}
++
++void port_forward_remove_mapping(void) {
++}
++
++#else // __AROS__
++
+ #define MINIUPNP_STATICLIB
+ #include <miniupnpc/miniupnpc.h>
+ #include <miniupnpc/upnpcommands.h>
+@@ -283,3 +298,5 @@ void port_forward_remove_mapping(void) {
+     mapped_port = 0;
+     active_method = PORT_FORWARD_NONE;
+ }
++
++#endif // __AROS__
+diff --git a/src/platform.h b/src/platform.h
+index 052aa67..6ca2c88 100644
+--- a/src/platform.h
++++ b/src/platform.h
+@@ -12,6 +12,9 @@ const char * get_os_version(void);
+ const void * get_image_base(void);
+ const char * get_wine_version(void);
+ const char * get_wine_host(void);
++#ifdef __AROS__
++const char * aros_writable_directory(void);
++#endif
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/src/sounds.h b/src/sounds.h
+index 5bf9e78..4359a7e 100644
+--- a/src/sounds.h
++++ b/src/sounds.h
+@@ -23,7 +23,11 @@
+ #include "bflib_sound.h"
+ #include "globals.h"
+ 
++#ifdef __AROS__
++#include "aros_audio.h" // SDL_mixer's interface on OpenAL
++#else
+ #include <SDL2/SDL_mixer.h>
++#endif
+ 
+ #ifdef __cplusplus
+ extern "C" {
