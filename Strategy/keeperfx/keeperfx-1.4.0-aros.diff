@@ -1056,6 +1056,32 @@ index 00545f3..1ff2a46 100644
      signal(SIGBREAK,ctrl_handler);
  #endif
  #endif
+diff --git a/src/bflib_fileio.c b/src/bflib_fileio.c
+index 03f3bd9..3e3d9fa 100644
+--- a/src/bflib_fileio.c
++++ b/src/bflib_fileio.c
+@@ -144,12 +144,20 @@ int create_directory_for_file(const char * fname)
+   while (separator != NULL) {
+     memcpy(tmp, fname, separator - fname);
+     tmp[separator - fname] = 0;
++    // The root ("/...") and the current directory ("./...") are not made:
++    // not every filesystem answers EEXIST for them
++    if (tmp[0] == 0 || strcmp(tmp, ".") == 0) {
++      separator = strchr(++separator, '/');
++      continue;
++    }
+ #if defined(_WIN32)
+     if (mkdir(tmp) != 0) {
+ #else
+     if (mkdir(tmp, 0755) != 0) {
+ #endif
+-      if (errno != EEXIST) {
++      // Any error is fine as long as the directory is there
++      struct stat sb;
++      if (errno != EEXIST && (stat(tmp, &sb) != 0 || !S_ISDIR(sb.st_mode))) {
+         free(tmp);
+         return 0;
+       }
 diff --git a/src/bflib_fmvids.cpp b/src/bflib_fmvids.cpp
 index 2f6d1c9..295f9a6 100644
 --- a/src/bflib_fmvids.cpp
@@ -1187,6 +1213,22 @@ index 5cfcb8d..9fc27b9 100644
  
  #ifdef __cplusplus
  extern "C" {
+diff --git a/src/game_saves.c b/src/game_saves.c
+index 453844c..827091a 100644
+--- a/src/game_saves.c
++++ b/src/game_saves.c
+@@ -559,6 +559,11 @@ short save_continue_game(LevelNumber lvnum)
+     long fsize = LbFileSaveAt(fname, &game, sizeof(struct Game) + sizeof(struct IntralevelData));
+     // Appending IntralevelData
+     TbFileHandle fh = LbFileOpen(fname,Lb_FILE_MODE_OLD);
++    if (!fh)
++    {
++        ERRORLOG("Cannot write continue game file \"%s\"", fname);
++        return false;
++    }
+     LbFileSeek(fh, sizeof(struct Game), Lb_FILE_SEEK_BEGINNING);
+     LbFileWrite(fh, &intralvl, sizeof(struct IntralevelData));
+     LbFileClose(fh);
 diff --git a/src/linux.cpp b/src/linux.cpp
 index a0087e2..3867d07 100644
 --- a/src/linux.cpp
