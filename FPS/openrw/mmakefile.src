@@ -1,0 +1,171 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# $Id$
+
+#
+#  This is the AROS specific top level mmakefile to build OpenRW
+#  (https://github.com/rwengine/openrw), an open source implementation of
+#  the RenderWare based game engine of Grand Theft Auto III.
+#
+#  Upstream has no releases, so a revision of its main branch is pinned
+#  and fetched as a github archive, with the AROS patch applied.  Only the
+#  game (rwgame) is built: the Qt viewer, the tools and the tests are off.
+#
+#  Dependencies:
+#
+#    * from the AROS SDK: SDL2, OpenAL, FFmpeg, Boost (program_options),
+#      GLM, Mesa (OpenGL), pthread
+#
+#    * built here as private static libraries, in this port's gen directory:
+#        Bullet   physics, single precision as OpenRW expects (other ports
+#                 carry a double precision build of their own)
+#        Dear ImGui  a git submodule upstream; the pinned revision is
+#                 fetched and linked into external/imgui where OpenRW's
+#                 CMakeLists looks for it
+#
+#  The game data is not part of this port; see README.md.
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+
+OPENRW_EXEDIR   := $(AROS_CONTRIB)/Games/Fps/OpenRW
+OPENRW_PORTS    := $(PORTSDIR)/openrw
+OPENRW_GENDIR   := $(GENDIR)/$(CURDIR)
+# All the archives are kept together: github revision archives are only
+# named after their revision.
+OPENRW_ARCHIVES := $(PORTSSOURCEDIR)/openrw
+
+OPENRW_REV      := 5c5f266b71aa55aeec8cb4d823f19e7c4348f3bd
+OPENRW_SRCNAME  := openrw-$(OPENRW_REV)
+OPENRW_SRCDIR   := $(OPENRW_PORTS)/$(OPENRW_SRCNAME)
+
+# (the revision external/imgui/imgui points at in OPENRW_REV)
+IMGUI_REV       := 801645d35092c8da0eeabe71d7c1997c47aa3648
+IMGUI_SRCNAME   := imgui-$(IMGUI_REV)
+
+BULLET_VERSION  := 3.17
+BULLET_SRCNAME  := bullet3-$(BULLET_VERSION)
+BULLET_PREFIX   := $(OPENRW_GENDIR)/bullet-install
+
+#MM- fps-openrw-libs : \
+#MM      includes linklibs \
+#MM      development-sdl2 \
+#MM      contrib-openal \
+#MM      contrib-ffmpeg \
+#MM      compiler-boost \
+#MM      development-libs-boost \
+#MM      workbench-libs-glm-includes \
+#MM      workbench-libs-mesa-linklib \
+#MM      linklibs-pthread
+
+#MM- fps-openrw-fetch : \
+#MM      fps-openrw-fetch-game \
+#MM      fps-openrw-fetch-imgui \
+#MM      fps-openrw-fetch-bullet
+
+#MM  fps-openrw-bullet : includes linklibs fps-openrw-fetch-bullet
+#MM  fps-openrw-imgui  : fps-openrw-fetch-game fps-openrw-fetch-imgui
+#MM  fps-openrw : fps-openrw-libs fps-openrw-fetch fps-openrw-bullet fps-openrw-imgui
+
+####################################################################################################
+# fetch the sources
+#
+# A github "archive/<revision>.tar.gz" unpacks into "<repo>-<revision>".
+# A patch is only applied when its diff exists (%fetch fails on a missing one).
+
+ifneq ($(wildcard $(SRCDIR)/$(CURDIR)/$(OPENRW_SRCNAME)-aros.diff),)
+OPENRW_PATCHSPEC := $(OPENRW_SRCNAME)-aros.diff:$(OPENRW_SRCNAME):-p1
+else
+OPENRW_PATCHSPEC := ::
+endif
+
+%fetch mmake=fps-openrw-fetch-game archive=$(OPENRW_REV) suffixes="tar.gz" \
+    location=$(OPENRW_ARCHIVES) destination=$(OPENRW_PORTS) \
+    archive_origins=github://rwengine/openrw/archive \
+    patches_specs=$(OPENRW_PATCHSPEC)
+
+%create_patch mmake=fps-openrw-create-patch archive=$(OPENRW_REV) suffixes="tar.gz" \
+    srcdir=$(OPENRW_SRCNAME) location=$(OPENRW_ARCHIVES) destination=$(OPENRW_PORTS) \
+    excludes="external/imgui/imgui"
+
+%fetch mmake=fps-openrw-fetch-imgui archive=$(IMGUI_REV) suffixes="tar.gz" \
+    location=$(OPENRW_ARCHIVES) destination=$(OPENRW_PORTS) \
+    archive_origins=github://ocornut/imgui/archive
+
+%fetch mmake=fps-openrw-fetch-bullet archive=$(BULLET_VERSION) suffixes="tar.gz" \
+    location=$(PORTSSOURCEDIR)/bullet3 destination=$(OPENRW_PORTS) \
+    archive_origins=github://bulletphysics/bullet3/archive/refs/tags
+
+# The submodule directory is empty in the archive.
+#MM
+fps-openrw-imgui :
+	$(Q)if [ ! -e $(OPENRW_SRCDIR)/external/imgui/imgui/imgui.h ]; then \
+	    $(ECHO) "Linking    Dear ImGui into external/imgui" ; \
+	    rm -rf $(OPENRW_SRCDIR)/external/imgui/imgui ; \
+	    ln -s ../../../$(IMGUI_SRCNAME) $(OPENRW_SRCDIR)/external/imgui/imgui ; \
+	fi
+
+####################################################################################################
+# Bullet
+
+BULLET_OPTIONS := \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DUSE_DOUBLE_PRECISION=OFF \
+    -DBUILD_BULLET2_DEMOS=OFF \
+    -DBUILD_CPU_DEMOS=OFF \
+    -DBUILD_OPENGL3_DEMOS=OFF \
+    -DBUILD_BULLET3=OFF \
+    -DBUILD_EXTRAS=OFF \
+    -DBUILD_UNIT_TESTS=OFF \
+    -DBUILD_PYBULLET=OFF \
+    -DBUILD_ENET=OFF \
+    -DBUILD_CLSOCKET=OFF \
+    -DUSE_GLUT=OFF \
+    -DINSTALL_LIBS=ON \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=OFF
+
+%build_with_cmake mmake=fps-openrw-bullet package=bullet \
+    srcdir=$(OPENRW_PORTS)/$(BULLET_SRCNAME) prefix="$(BULLET_PREFIX)" \
+    extraoptions="$(BULLET_OPTIONS)" usecppflags=no
+
+####################################################################################################
+# the game
+
+# What the static FFmpeg libraries need at link time (they are found through
+# FindFFmpeg, which knows nothing of their own dependencies).
+OPENRW_FFMPEGDEPS := $(AROS_LIB)/libva.a $(AROS_LIB)/libsurfacetrack.a \
+    $(AROS_LIB)/libz.a $(AROS_LIB)/libbz2.a $(AROS_LIB)/liblzma.a \
+    $(AROS_CONTRIB_LIB)/libiconv.a $(AROS_LIB)/libnet.a -lpthread
+
+OPENRW_OPTIONS := \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_INSTALL_BINDIR=. \
+    -DCMAKE_INSTALL_DOCDIR=. \
+    -DBUILD_TOOLS=OFF \
+    -DBUILD_TESTS=OFF \
+    -DBUILD_VIEWER=OFF \
+    -DENABLE_PROFILING=OFF \
+    -DBOOST_STATIC=ON \
+    -DBUILD_SHARED_LIBS=OFF \
+    -DCMAKE_POSITION_INDEPENDENT_CODE=OFF \
+    -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=ONLY \
+    -DCMAKE_PREFIX_PATH=$(AROS_DEVELOPER) \
+    -DBoost_DIR=$(AROS_LIB)/cmake/Boost \
+    -DSDL2_DIR=$(AROS_LIB)/cmake/SDL2 \
+    -DBULLET_INCLUDE_DIR=$(BULLET_PREFIX)/include/bullet \
+    -DBULLET_DYNAMICS_LIBRARY=$(BULLET_PREFIX)/lib/libBulletDynamics.a \
+    -DBULLET_COLLISION_LIBRARY=$(BULLET_PREFIX)/lib/libBulletCollision.a \
+    -DBULLET_MATH_LIBRARY=$(BULLET_PREFIX)/lib/libLinearMath.a \
+    -DBULLET_SOFTBODY_LIBRARY=$(BULLET_PREFIX)/lib/libBulletSoftBody.a \
+    -DGLM_ROOT_DIR=$(AROS_DEVELOPER) \
+    -DOPENAL_INCLUDE_DIR=$(AROS_INCLUDES)/AL \
+    -DOPENAL_LIBRARY=$(AROS_LIB)/libopenal.a \
+    -DOPENGL_INCLUDE_DIR=$(AROS_INCLUDES) \
+    -DOPENGL_gl_LIBRARY=$(AROS_LIB)/libGL.a \
+    -DCMAKE_CXX_STANDARD_LIBRARIES="$(OPENRW_FFMPEGDEPS)"
+
+%build_with_cmake mmake=fps-openrw package=openrw \
+    srcdir=$(OPENRW_SRCDIR) prefix="$(OPENRW_EXEDIR)" \
+    extraoptions="$(OPENRW_OPTIONS)" usecppflags=no
+
+%common

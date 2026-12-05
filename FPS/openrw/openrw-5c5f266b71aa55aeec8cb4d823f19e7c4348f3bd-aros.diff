@@ -1,0 +1,100 @@
+diff --git a/cmake_configure.cmake b/cmake_configure.cmake
+index 9a6533f..9d8ffbd 100644
+--- a/cmake_configure.cmake
++++ b/cmake_configure.cmake
+@@ -91,6 +91,8 @@ elseif(CMAKE_SYSTEM_NAME STREQUAL "OpenBSD")
+     target_compile_definitions(rw_interface INTERFACE "RW_OPENBSD")
+ elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+     target_compile_definitions(rw_interface INTERFACE "RW_WINDOWS")
++elseif(CMAKE_SYSTEM_NAME STREQUAL "AROS")
++    target_compile_definitions(rw_interface INTERFACE "RW_AROS")
+ else()
+     message(FATAL_ERROR "Unknown platform \"${CMAKE_SYSTEM_NAME}\". please update CMakeLists.txt.")
+ endif()
+@@ -115,7 +117,8 @@ if(USE_CONAN)
+     endif()
+ endif()
+ 
+-if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
++# (the AROS toolchains have std::filesystem in libstdc++ itself)
++if((CMAKE_CXX_COMPILER_ID STREQUAL "GNU" OR CMAKE_CXX_COMPILER_ID STREQUAL "Clang") AND NOT CMAKE_SYSTEM_NAME STREQUAL "AROS")
+     target_link_libraries(rw_interface INTERFACE "stdc++fs")
+ endif()
+ 
+diff --git a/rwcore/gl/gl_core_3_3.c b/rwcore/gl/gl_core_3_3.c
+index f7c67ee..021b77a 100644
+--- a/rwcore/gl/gl_core_3_3.c
++++ b/rwcore/gl/gl_core_3_3.c
+@@ -77,6 +77,12 @@ static PROC WinGetProcAddress(const char *name)
+ 	#else
+ 		#if defined(__sgi) || defined(__sun)
+ 			#define IntGetProcAddress(name) SunGetProcAddress(name)
++		#elif defined(__AROS__)
++			/* There is no GLX: ask SDL, which made the context. (Declared by
++			   hand, as the SDL headers pull in a second set of GL types.) */
++			extern void *SDL_GL_GetProcAddress(const char *proc);
++
++			#define IntGetProcAddress(name) SDL_GL_GetProcAddress(name)
+ 		#else /* GLX */
+ 		    #include <GL/glx.h>
+ 
+diff --git a/rwengine/src/engine/SaveGame.cpp b/rwengine/src/engine/SaveGame.cpp
+index 39206e1..e6f63b7 100644
+--- a/rwengine/src/engine/SaveGame.cpp
++++ b/rwengine/src/engine/SaveGame.cpp
+@@ -1348,6 +1348,9 @@ char* readUserPath() {
+ std::vector<SaveGameInfo> SaveGame::getAllSaveGameInfo() {
+ #ifdef RW_WINDOWS
+     auto homedir = readUserPath(); // already includes MyDocuments/Documents
++#elif defined(RW_AROS)
++    // "GTA3 User Files" is kept beside the program.
++    const char* homedir = "PROGDIR:";
+ #else
+     auto homedir = getenv("HOME");
+ #endif
+diff --git a/rwgame/GameBase.cpp b/rwgame/GameBase.cpp
+index 56f0c26..85f57a9 100644
+--- a/rwgame/GameBase.cpp
++++ b/rwgame/GameBase.cpp
+@@ -35,6 +35,11 @@ RWConfig GameBase::buildConfig(const std::optional<RWArgConfigLayer> &args) {
+         config.setLayer(RWConfig::LAYER_ARGUMENT, *args);
+     }
+     auto defaultLayer = buildDefaultConfigLayer();
++#ifdef RW_AROS
++    // Without a "game.path" in openrw.ini the game data is looked for in
++    // the drawer of the program.
++    defaultLayer.gamedataPath = "PROGDIR:";
++#endif
+     config.setLayer(RWConfig::LAYER_DEFAULT, defaultLayer);
+ 
+     std::filesystem::path configPath;
+@@ -44,7 +49,14 @@ RWConfig GameBase::buildConfig(const std::optional<RWArgConfigLayer> &args) {
+         configPath = RWConfigParser::getDefaultConfigPath() / "openrw.ini";
+     }
+ 
+-    if ((!args) || (args && !args->noconfig)) {
++#ifdef RW_AROS
++    // openrw.ini is optional: every setting has a default here.
++    const bool haveConfig = std::filesystem::exists(configPath);
++#else
++    const bool haveConfig = true;
++#endif
++
++    if (haveConfig && ((!args) || (args && !args->noconfig))) {
+         RWConfigParser configParser{};
+         auto [configLayer, parseResult] = configParser.loadFile(configPath);
+ 
+diff --git a/rwgame/RWConfig.cpp b/rwgame/RWConfig.cpp
+index 19d781f..c756b65 100644
+--- a/rwgame/RWConfig.cpp
++++ b/rwgame/RWConfig.cpp
+@@ -199,6 +199,9 @@ std::filesystem::path RWConfigParser::getDefaultConfigPath() {
+         auto utf8Path = wideStringToACP(widePath);
+         return std::filesystem::path(utf8Path) / kConfigDirectoryName;
+     }
++#elif defined(RW_AROS)
++    // The configuration lives beside the program.
++    return std::filesystem::path("PROGDIR:");
+ #else
+     return std::filesystem::path();
+ #endif
