@@ -1,0 +1,90 @@
+--- NVForever-0.9.1.orig/engine/nvf-coop/Cargo.toml
++++ NVForever-0.9.1/engine/nvf-coop/Cargo.toml
+@@ -35,12 +35,18 @@
+ serde = { version = "1", features = ["derive"] }
+ serde_json = "1"
+ 
+-[target.'cfg(not(target_os = "android"))'.dependencies]
++[target.'cfg(all(not(target_os = "android"), not(target_os = "aros")))'.dependencies]
+ # The matchmaking service's I/O (signal_io.rs): HTTPS as player reports do it (the
+ # system's TLS and certificates, nvforever/Cargo.toml), and its lobby WebSocket the same.
+ ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+ tungstenite = { version = "0.30", default-features = false, features = ["handshake", "native-tls"] }
+ 
++[target.'cfg(target_os = "aros")'.dependencies]
++# AROS has no system TLS provider, so rustls with the ring backend is used
++# instead, with webpki's roots in place of the platform verifier.
++ureq = { version = "3", default-features = false, features = ["rustls"] }
++tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
++
+ [dev-dependencies]
+ # Arbitrary and mutated bytes against every decoder (src/fuzz.rs, #4948). MIT/Apache.
+ proptest = "1"
+--- NVForever-0.9.1.orig/engine/nvforever/Cargo.toml
++++ NVForever-0.9.1/engine/nvforever/Cargo.toml
+@@ -86,7 +86,7 @@
+ # frame-rate-audit.md §1. MIT/Apache-2.0; the Tracy C++ client in tracy-client-sys is BSD-3-Clause.
+ tracy-client = { version = "0.19", optional = true, default-features = false, features = ["ondemand", "only-localhost"] }
+ 
+-[target.'cfg(not(target_os = "android"))'.dependencies]
++[target.'cfg(all(not(target_os = "android"), not(target_os = "aros")))'.dependencies]
+ # Player reports (reports/upload.rs): HTTPS through the system's TLS (Windows: SChannel;
+ # Linux: the system's OpenSSL, the same build nvf-dlss-files already brings there, #3144)
+ # and the system's certificates, not rustls. `native-tls-no-default`, not `native-tls`:
+@@ -97,6 +97,11 @@
+ # player reports (NVF_REPORTS=0) and does not link system OpenSSL.
+ ureq = { version = "3", default-features = false, features = ["native-tls-no-default"] }
+ 
++[target.'cfg(target_os = "aros")'.dependencies]
++# AROS has no system TLS provider: rustls with the ring backend, and webpki's
++# roots rather than RootCerts::PlatformVerifier.
++ureq = { version = "3", default-features = false, features = ["rustls"] }
++
+ # The first-start dialogs that ask for the game's folder (setup.rs); MIT.
+ [target.'cfg(windows)'.dependencies]
+ # `common-controls-v6`: the Task Dialog, whose buttons can carry words of our own (the
+--- NVForever-0.9.1.orig/engine/nvf-coop/src/signal_io.rs
++++ NVForever-0.9.1/engine/nvf-coop/src/signal_io.rs
+@@ -147,7 +147,12 @@
+ 
+ #[cfg(not(target_os = "android"))]
+ fn agent() -> ureq::Agent {
++    #[cfg(not(target_os = "aros"))]
+     let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).root_certs(ureq::tls::RootCerts::PlatformVerifier).build();
++    // AROS has no OS TLS stack and no platform certificate store: rustls with
++    // the webpki roots compiled in.
++    #[cfg(target_os = "aros")]
++    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::Rustls).root_certs(ureq::tls::RootCerts::WebPki).build();
+     ureq::Agent::config_builder().tls_config(tls).timeout_global(Some(HTTP_TIMEOUT)).http_status_as_error(false).user_agent(concat!("NVForever/", env!("CARGO_PKG_VERSION"))).build().into()
+ }
+ 
+@@ -443,7 +448,10 @@
+ fn set_read_wait(ws: &WebSocket<MaybeTlsStream<TcpStream>>) {
+     let tcp: Option<&TcpStream> = match ws.get_ref() {
+         MaybeTlsStream::Plain(s) => Some(s),
++        #[cfg(not(target_os = "aros"))]
+         MaybeTlsStream::NativeTls(s) => Some(s.get_ref()),
++        #[cfg(target_os = "aros")]
++        MaybeTlsStream::Rustls(s) => Some(s.get_ref()),
+         _ => None,
+     };
+     if let Some(s) = tcp {
+--- NVForever-0.9.1.orig/engine/nvforever/src/nv_low_latency.rs
++++ NVForever-0.9.1/engine/nvforever/src/nv_low_latency.rs
+@@ -169,6 +169,16 @@
+ 
+ impl Calls for Vulkan {
+     fn with_swapchain(&self, call: &mut dyn FnMut(u64)) -> bool {
++        // AROS builds against the crate store's wgpu-hal, which carries the
++        // AROS backends rather than this tree's vendored latency swapchain.
++        // VK_NV_low_latency2 needs NVIDIA's own driver, which AROS has not, so
++        // the sleep is never armed and there is no swapchain to hand over.
++        #[cfg(target_os = "aros")]
++        {
++            let _ = call;
++            false
++        }
++        #[cfg(not(target_os = "aros"))]
+         wgpu::hal::vulkan::with_latency_swapchain(|swapchain| call(swapchain.as_raw())).is_some()
+     }
+ 

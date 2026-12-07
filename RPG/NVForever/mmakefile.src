@@ -1,0 +1,129 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# $Id$
+
+#
+#   NVForever (https://nv-forever.com,
+#   https://github.com/LootJunkieAzza/NVForever), a reimplementation of the
+#   Fallout: New Vegas engine written in Rust, built with the Rust crosstool
+#   (configure --enable-rust). It needs the retail game's data.
+#
+#   The game is the "nvforever" binary of the workspace below engine/, built
+#   on Bevy. Its windowing, graphics and audio come from the same crates
+#   veloren uses, so the AROS versions in the shared crate stores apply
+#   (winit on Intuition, wgpu-hal on gl.library, cpal on ahi.device); the
+#   engine vendors winit, wgpu-hal and naga, so the patch points those at
+#   the store's copies instead. See README.md.
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+-include $(SRCDIR)/tools/crosstools/rust.cfg
+-include $(SRCDIR)/contrib/development/rust/contrib-rust.cfg
+
+#MM- rpg-nvforever : rpg-nvforever-$(TARGET_RUST)
+#MM- rpg-nvforever-yes : rpg-nvforever-port
+
+#MM rpg-nvforever-port : tools-crosstools-rust \
+#MM     rpg-nvforever-fetch rpg-nvforever-crates \
+#MM     rpg-nvforever-build rpg-nvforever-install
+rpg-nvforever-port :
+	$(Q)$(NOP)
+
+#MM- rpg-nvforever-quick : rpg-nvforever-build rpg-nvforever-install
+
+# A github tag archive is named v<version>.tar.gz and unpacks to
+# NVForever-<version>.
+NVF_VERSION      := 0.9.1
+NVF_ARCHIVE      := v$(NVF_VERSION)
+NVF_ARCHSRCDIR   := NVForever-$(NVF_VERSION)
+NVF_REPOSITORY   := github://LootJunkieAzza/NVForever/archive/refs/tags
+NVF_SOURCEDIR    := $(PORTSSOURCEDIR)/nvforever
+NVF_PORTDIR      := $(PORTSDIR)/nvforever
+NVF_SRCDIR       := $(NVF_PORTDIR)/$(NVF_ARCHSRCDIR)
+NVF_GENDIR       := $(GENDIR)/$(CURDIR)
+NVF_TARGETDIR    := $(NVF_GENDIR)/target
+NVF_CARGO_CONFIG := $(NVF_GENDIR)/cargo-config.toml
+NVF_DESTDIR      := $(AROS_CONTRIB)/Games/Rpg/NVForever
+NVF_CRATES_FETCHED := $(NVF_GENDIR)/.nvforever-$(NVF_VERSION)-fetched
+NVF_PATCHFILE    := $(NVF_ARCHSRCDIR)-aros.diff
+# fetch fails on a missing patch, so only name it when it exists
+ifneq ($(wildcard $(SRCDIR)/$(CURDIR)/$(NVF_PATCHFILE)),)
+NVF_PATCHSPEC    := $(NVF_PATCHFILE):$(NVF_ARCHSRCDIR):-p1
+else
+NVF_PATCHSPEC    := ::
+endif
+
+# The cc crate takes the target compiler from CC_<triple>; without it the
+# host's would be used. It also builds position independent code by default,
+# whose GOT relocations the AROS ELF loader does not handle, and its own
+# flags come first. RUSTC_BOOTSTRAP lets the stable cross rustc accept the
+# unstable features the engine asks for.
+NVF_TRIPLE    := $(subst -,_,$(RUST_TARGET_TRIPLE))
+NVF_CARGO_ENV := RUSTC_BOOTSTRAP=1 \
+    CC_$(NVF_TRIPLE)=$(TARGET_RUST_LINKER) AR_$(NVF_TRIPLE)=$(RUST_TARGET_AR) \
+    CFLAGS_$(NVF_TRIPLE)=-fno-PIC
+# The release profile asks for fat LTO, which the cross toolchain's
+# precompiled std cannot take part in (its bitcode is not embedded). Frame
+# pointers let the AROS crash handler walk the stack.
+NVF_CARGO     := $(NVF_CARGO_ENV) $(CONTRIB_RUST_CARGO) --config $(NVF_CARGO_CONFIG) \
+    --config 'profile.release.lto=false' \
+    --config 'target.$(RUST_TARGET_TRIPLE).rustflags=["-Cforce-frame-pointers=yes"]'
+# The engine is its own workspace below engine/.
+NVF_MANIFEST  := --manifest-path $(NVF_SRCDIR)/engine/Cargo.toml
+# No intro video (its decoder pulls more in than the first build needs).
+NVF_PACKAGES  := -p nvforever --bin nvforever --no-default-features
+NVF_BINDIR    := $(NVF_TARGETDIR)/$(RUST_TARGET_TRIPLE)/release
+
+## Sources ###
+
+%fetch mmake=rpg-nvforever-fetch archive=$(NVF_ARCHIVE) \
+    archive_origins="$(NVF_REPOSITORY)" suffixes="tar.gz" \
+    location=$(NVF_SOURCEDIR) destination=$(NVF_PORTDIR) \
+    patches_specs=$(NVF_PATCHSPEC)
+
+%create_patch mmake=rpg-nvforever-create-patch \
+    archive=$(NVF_ARCHIVE) srcdir=$(NVF_ARCHSRCDIR) suffixes="tar.gz" \
+    location=$(NVF_SOURCEDIR) destination=$(NVF_PORTDIR) \
+    excludes="target Cargo.lock engine/target"
+
+# The patched crates: the core and contrib stores (winit, wgpu, cpal, ...
+# are in contrib/development/rust/crates).
+#MM rpg-nvforever-crates : rust-crates-config contrib-rust-crates-config
+rpg-nvforever-crates :
+	$(Q)$(NOP)
+
+## cargo configuration ###
+
+%rust_cargo_config mmake=rpg-nvforever-cargo-config file=$(NVF_CARGO_CONFIG) \
+    targetdir=$(NVF_TARGETDIR)
+
+## Crates ###
+
+#MM rpg-nvforever-cargo-fetch : rpg-nvforever-fetch rpg-nvforever-crates rpg-nvforever-cargo-config
+%rust_cargo_fetch mmake=rpg-nvforever-cargo-fetch cargo="$(NVF_CARGO)" \
+    manifest="$(NVF_MANIFEST)" stamp=$(NVF_CRATES_FETCHED) \
+    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="NVForever's" \
+    deps="$(RUST_CRATES_CONFIG) $(CONTRIB_RUST_CRATES_CONFIG) \
+          $(SRCDIR)/contrib/development/rust/contrib-rust.cfg"
+
+## Build ###
+
+#MM rpg-nvforever-build : tools-crosstools-rust tools-crosstools-autolibs linklibs-gl \
+#MM     rpg-nvforever-cargo-config rpg-nvforever-cargo-fetch
+#MM
+rpg-nvforever-build :
+	@$(ECHO) "Building   NVForever $(NVF_VERSION) for $(RUST_TARGET_TRIPLE)"
+	+$(Q)$(NVF_CARGO) build $(NVF_MANIFEST) --offline --release --target $(RUST_TARGET_TRIPLE) $(NVF_PACKAGES)
+
+#MM
+rpg-nvforever-install :
+	%mkdirs_q $(NVF_DESTDIR)
+	@$(ECHO) "Stripping  NVForever"
+	$(Q)$(TARGET_STRIP) --strip-debug -o $(NVF_DESTDIR)/NVForever $(NVF_BINDIR)/nvforever
+	@$(ECHO) "Copying    NVForever schemas"
+	$(Q)$(CP) -r $(NVF_SRCDIR)/schemas $(NVF_DESTDIR)/
+
+#MM
+rpg-nvforever-clean :
+	$(RM) $(NVF_TARGETDIR) $(NVF_CARGO_CONFIG)
+
+%common
