@@ -531,16 +531,24 @@ ports-game-keeperfx-genfiles : $(KFX_VERDEFS) \
 #MM  ports-game-keeperfx-genfiles : ports-game-keeperfx-fetch
 #MM  ports-game-keeperfx-bin : ports-game-keeperfx-genfiles
 
+# The private libraries above are this port's own and have no pkg-config file;
+# everything else is asked for by package name, and the decoders, the SSL and
+# compression chains and the AROS video acceleration libraries come along with
+# them. The private ones go first: the game's objects refer to them, and they
+# in turn refer to zlib and the socket libraries further down the list.
+KFX_PRIVATE_LIBS := kfxlua kfxenet6 kfxspng kfxminizip kfxjson kfxastronomy
+KFX_PACKAGES     := SDL2_net libavformat libavcodec libswresample libavutil \
+                    libcurl vorbisfile SDL2_image sdl2 openal
+KFX_PACKAGE_LIBS  = $(patsubst -l%,%,$(shell \
+                    $(TOOLDIR)/$(AROS_TARGET_CPU)-aros-pkg-config \
+                        --libs-only-l $(KFX_PACKAGES)))
+
 %build_prog mmake=ports-game-keeperfx-bin progname=keeperfx targetdir=$(TARGETDIR) \
     files="$(KFX_CFILES)" cxxfiles="$(KFX_CXXFILES)" nix=yes \
     cppflags="$(CPPFLAGS) $(KFX_CPPFLAGS)" \
     cflags="$(CFLAGS) $(KFX_CFLAGS)" \
     cxxflags="$(CXXFLAGS) $(KFX_CFLAGS) -std=gnu++20 $(CFLAGS_EXCEPTIONS)" \
-    uselibs="kfxlua kfxenet6 SDL2_net kfxspng kfxminizip kfxjson kfxastronomy \
-             avformat avcodec swresample avutil va surfacetrack \
-             curl ssl crypto brotlidec brotlicommon zstd \
-             vorbisfile vorbis ogg SDL2_image png jpeg SDL2 openal \
-             iconv bz2 lzma z atomic miami net pthread"
+    uselibs="$(KFX_PRIVATE_LIBS) $(KFX_PACKAGE_LIBS)"
 
 ####################################################################################################
 # game files that come straight from the source tree (upstream's package.mk

@@ -48,4 +48,15 @@ On AROS everything is kept in the game's drawer (`PROGDIR:`):
 
 ## Status
 
-Builds for x86_64 and riscv64. Not yet run with game data.
+Builds for x86_64 and riscv64. Runs on riscv64 (NVK/zink)
+with the data of the Windows 1.0 release.
+
+## Known limitations
+
+These are upstream's, not the port's:
+
+* The "Options" entry of the menus does nothing: OpenRW has no options menu
+  (the handler is an unimplemented stub). Resolution, fullscreen, language,
+  HUD scale and mouse inversion are set in `openrw.ini` or on the command line.
+* The engine is incomplete: not every mission script opcode, vehicle or
+  gameplay system of the original game is implemented.
