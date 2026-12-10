@@ -1,0 +1,171 @@
+# Copyright (C) 2026, The AROS Development Team. All rights reserved.
+# $Id$
+
+#
+#   openOMSI (https://openomsi.org, https://github.com/openOMSI-org/openOMSI),
+#   a bus simulator engine written in Rust that runs the maps, vehicles and
+#   mods of OMSI 2, built with the Rust crosstool (configure --enable-rust).
+#   It needs an installed copy of OMSI 2 for its content.
+#
+#   The game is the "openomsi" binary of the omsi-app crate. Its windowing,
+#   graphics and audio come from the crates veloren uses, so the AROS
+#   versions in the shared crate stores apply (winit on Intuition, wgpu-hal
+#   on gl.library, cpal on ahi.device).
+#
+
+include $(SRCDIR)/config/aros-contrib.cfg
+-include $(SRCDIR)/tools/crosstools/rust.cfg
+-include $(SRCDIR)/contrib/development/rust/contrib-rust.cfg
+
+#MM- sim-omsi : sim-omsi-$(TARGET_RUST)
+#MM- sim-omsi-yes : sim-omsi-port
+
+#MM sim-omsi-port : tools-crosstools-rust \
+#MM     sim-omsi-fetch sim-omsi-wgpu-fetch sim-omsi-crates \
+#MM     sim-omsi-build sim-omsi-install
+sim-omsi-port :
+	$(Q)$(NOP)
+
+#MM- sim-omsi-quick : sim-omsi-build sim-omsi-install
+
+# A github tag archive is named v<version>.tar.gz and unpacks to
+# openOMSI-<version>.
+OMSI_VERSION      := 0.3.59
+OMSI_ARCHIVE      := v$(OMSI_VERSION)
+OMSI_ARCHSRCDIR   := openOMSI-$(OMSI_VERSION)
+OMSI_REPOSITORY   := github://openOMSI-org/openOMSI/archive/refs/tags
+OMSI_SOURCEDIR    := $(PORTSSOURCEDIR)/openomsi
+OMSI_PORTDIR      := $(PORTSDIR)/openomsi
+OMSI_SRCDIR       := $(OMSI_PORTDIR)/$(OMSI_ARCHSRCDIR)
+OMSI_GENDIR       := $(GENDIR)/$(CURDIR)
+OMSI_TARGETDIR    := $(OMSI_GENDIR)/target
+OMSI_CARGO_CONFIG := $(OMSI_GENDIR)/cargo-config.toml
+OMSI_DESTDIR      := $(AROS_CONTRIB)/Games/Sim/OMSI
+OMSI_CRATES_FETCHED := $(OMSI_GENDIR)/.openomsi-$(OMSI_VERSION)-fetched
+OMSI_PATCHFILE    := $(OMSI_ARCHSRCDIR)-aros.diff
+# fetch fails on a missing patch, so only name it when it exists
+ifneq ($(wildcard $(SRCDIR)/$(CURDIR)/$(OMSI_PATCHFILE)),)
+OMSI_PATCHSPEC    := $(OMSI_PATCHFILE):$(OMSI_ARCHSRCDIR):-p1
+else
+OMSI_PATCHSPEC    := ::
+endif
+
+# A github commit archive is named <commit>.tar.gz and unpacks to
+# wgpu-openomsi-<commit>.
+OMSI_WGPU_REV        := 4eb06e5bf8062be2978d93e95556a4dd83f1d3b8
+OMSI_WGPU_ARCHSRCDIR := wgpu-openomsi-$(OMSI_WGPU_REV)
+OMSI_WGPU_REPOSITORY := github://openOMSI-Project/wgpu-openomsi/archive
+OMSI_WGPU_PATCHFILE  := wgpu-openomsi-aros.diff
+ifneq ($(wildcard $(SRCDIR)/$(CURDIR)/$(OMSI_WGPU_PATCHFILE)),)
+OMSI_WGPU_PATCHSPEC  := $(OMSI_WGPU_PATCHFILE):$(OMSI_WGPU_ARCHSRCDIR):-p1
+else
+OMSI_WGPU_PATCHSPEC  := ::
+endif
+
+# The cc crate takes the target compiler from CC_<triple>; without it the
+# host's would be used. It also builds position independent code by default,
+# whose GOT relocations the AROS ELF loader does not handle, and its own
+# flags come first.
+OMSI_TRIPLE    := $(subst -,_,$(RUST_TARGET_TRIPLE))
+OMSI_CARGO_ENV := \
+    CC_$(OMSI_TRIPLE)=$(TARGET_RUST_LINKER) AR_$(OMSI_TRIPLE)=$(RUST_TARGET_AR) \
+    CFLAGS_$(OMSI_TRIPLE)=-fno-PIC
+# The release profile asks for thin LTO, which the cross toolchain's
+# precompiled std cannot take part in (its bitcode is not embedded). Frame
+# pointers let the AROS crash handler walk the stack; the debug information
+# the profile also asks for would only be stripped at install.
+OMSI_CARGO     := $(OMSI_CARGO_ENV) $(CONTRIB_RUST_CARGO) --config $(OMSI_CARGO_CONFIG) \
+    --config 'profile.release.lto=false' \
+    --config 'profile.release.debug=false' \
+    --config 'target.$(RUST_TARGET_TRIPLE).rustflags=["-Cforce-frame-pointers=yes"]'
+OMSI_MANIFEST  := --manifest-path $(OMSI_SRCDIR)/Cargo.toml
+OMSI_PACKAGES  := -p omsi-app --bin openomsi
+OMSI_BINDIR    := $(OMSI_TARGETDIR)/$(RUST_TARGET_TRIPLE)/release
+
+## Sources ###
+
+%fetch mmake=sim-omsi-fetch archive=$(OMSI_ARCHIVE) \
+    archive_origins="$(OMSI_REPOSITORY)" suffixes="tar.gz" \
+    location=$(OMSI_SOURCEDIR) destination=$(OMSI_PORTDIR) \
+    patches_specs=$(OMSI_PATCHSPEC)
+
+%create_patch mmake=sim-omsi-create-patch \
+    archive=$(OMSI_ARCHIVE) srcdir=$(OMSI_ARCHSRCDIR) suffixes="tar.gz" \
+    location=$(OMSI_SOURCEDIR) destination=$(OMSI_PORTDIR) \
+    excludes="target Cargo.lock"
+
+# The game builds wgpu from the project's own fork (wgpu 29 with its fixes),
+# named by commit in its Cargo.toml. The fork is unpacked beside the game and
+# gets the OpenGL backend on gl.library that the store's wgpu crates have; the
+# game's patch points Cargo.toml at this copy.
+%fetch mmake=sim-omsi-wgpu-fetch archive=$(OMSI_WGPU_REV) \
+    archive_origins="$(OMSI_WGPU_REPOSITORY)" suffixes="tar.gz" \
+    location=$(OMSI_SOURCEDIR) destination=$(OMSI_PORTDIR) \
+    patches_specs=$(OMSI_WGPU_PATCHSPEC)
+
+%create_patch mmake=sim-omsi-wgpu-create-patch \
+    archive=$(OMSI_WGPU_REV) srcdir=$(OMSI_WGPU_ARCHSRCDIR) suffixes="tar.gz" \
+    location=$(OMSI_SOURCEDIR) destination=$(OMSI_PORTDIR) \
+    excludes="target Cargo.lock"
+
+# The patched crates: the core and contrib stores (winit, wgpu, cpal, ...
+# are in contrib/development/rust/crates).
+#MM sim-omsi-crates : rust-crates-config contrib-rust-crates-config \
+#MM     sim-omsi-crates-lua-src sim-omsi-crates-filetime sim-omsi-crates-unrar-rs
+sim-omsi-crates :
+	$(Q)$(NOP)
+
+# Three crates the stores do not have, patched here: lua-src builds the Lua
+# the plugins run in (it has to be told how for each system), unrar-rs looks
+# a group up by name, and it asks for a newer filetime than the store's.
+OMSI_LUA_SRC_VERSION  := 547.0.0
+OMSI_FILETIME_VERSION := 0.2.29
+OMSI_CRATE_LUA_SRC    := lua-src-$(OMSI_LUA_SRC_VERSION)
+OMSI_UNRAR_RS_VERSION := 0.14.1
+OMSI_CRATE_FILETIME   := filetime-$(OMSI_FILETIME_VERSION)
+OMSI_CRATE_UNRAR_RS   := unrar-rs-$(OMSI_UNRAR_RS_VERSION)
+
+%rust_crate mmake=sim-omsi-crates-lua-src crate=lua-src version=$(OMSI_LUA_SRC_VERSION) \
+    patch=$(OMSI_CRATE_LUA_SRC)-aros.diff
+%rust_crate mmake=sim-omsi-crates-filetime crate=filetime version=$(OMSI_FILETIME_VERSION) \
+    patch=$(OMSI_CRATE_FILETIME)-aros.diff
+%rust_crate mmake=sim-omsi-crates-unrar-rs crate=unrar-rs version=$(OMSI_UNRAR_RS_VERSION) \
+    patch=$(OMSI_CRATE_UNRAR_RS)-aros.diff
+
+## cargo configuration ###
+
+%rust_cargo_config mmake=sim-omsi-cargo-config file=$(OMSI_CARGO_CONFIG) \
+    targetdir=$(OMSI_TARGETDIR) \
+    patches="lua-src=$(RUST_CRATESDIR)/$(OMSI_CRATE_LUA_SRC) \
+             filetime-omsi:filetime=$(RUST_CRATESDIR)/$(OMSI_CRATE_FILETIME) \
+             unrar-rs=$(RUST_CRATESDIR)/$(OMSI_CRATE_UNRAR_RS)"
+
+## Crates ###
+
+#MM sim-omsi-cargo-fetch : sim-omsi-fetch sim-omsi-wgpu-fetch sim-omsi-crates sim-omsi-cargo-config
+%rust_cargo_fetch mmake=sim-omsi-cargo-fetch cargo="$(OMSI_CARGO)" \
+    manifest="$(OMSI_MANIFEST)" stamp=$(OMSI_CRATES_FETCHED) \
+    locks="$(RUST_CRATES_LOCK) $(CONTRIB_RUST_CRATES_LOCK)" name="openOMSI's" \
+    deps="$(RUST_CRATES_CONFIG) $(CONTRIB_RUST_CRATES_CONFIG) \
+          $(SRCDIR)/contrib/development/rust/contrib-rust.cfg"
+
+## Build ###
+
+#MM sim-omsi-build : tools-crosstools-rust tools-crosstools-autolibs linklibs-gl \
+#MM     sim-omsi-cargo-config sim-omsi-cargo-fetch
+#MM
+sim-omsi-build :
+	@$(ECHO) "Building   openOMSI $(OMSI_VERSION) for $(RUST_TARGET_TRIPLE)"
+	+$(Q)$(OMSI_CARGO) build $(OMSI_MANIFEST) --offline --release --target $(RUST_TARGET_TRIPLE) $(OMSI_PACKAGES)
+
+#MM
+sim-omsi-install :
+	%mkdirs_q $(OMSI_DESTDIR)
+	@$(ECHO) "Stripping  openOMSI"
+	$(Q)$(TARGET_STRIP) --strip-debug -o $(OMSI_DESTDIR)/openOMSI $(OMSI_BINDIR)/openomsi
+
+#MM
+sim-omsi-clean :
+	$(RM) $(OMSI_TARGETDIR) $(OMSI_CARGO_CONFIG)
+
+%common

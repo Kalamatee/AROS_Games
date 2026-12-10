@@ -1,0 +1,14 @@
+diff -ruN lua-src-547.0.0.orig/src/lib.rs lua-src-547.0.0/src/lib.rs
+--- lua-src-547.0.0.orig/src/lib.rs	2026-12-10 12:34:16.026749609 +0000
++++ lua-src-547.0.0/src/lib.rs	2026-12-10 12:34:26.355907758 +0000
+@@ -104,6 +104,10 @@
+                 // Defined in Lua >= 5.3
+                 config.define("LUA_USE_WINDOWS", None);
+             }
++            _ if target.contains("aros") => {
++                // Plain ISO C: no dlopen(), and the C library's own tmpnam() and
++                // system() serve the os and io libraries.
++            }
+             _ if target.ends_with("emscripten") => {
+                 config
+                     .define("LUA_USE_POSIX", None)

@@ -1,0 +1,449 @@
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/Cargo.toml openOMSI-0.3.59.aros/Cargo.toml
+--- openOMSI-0.3.59/Cargo.toml	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/Cargo.toml	2026-12-10 12:31:01.223883411 +0000
+@@ -51,18 +51,6 @@
+     "crates/omsi-app",
+     "crates/omsi-srcscan",
+     "tools/omsi-check",
+-    "crates/omsi-app-mx",
+-    "crates/omsi-mapdraw-mx",
+-    "crates/omsi-mt-mx",
+-    "crates/omsi-multiplayer-ui-mx",
+-    "crates/omsi-navigator-mx",
+-    "crates/omsi-photo-mx",
+-    "crates/omsi-plugin-ui-mx",
+-    "crates/omsi-render-mx",
+-    "crates/omsi-scene-mx",
+-    "crates/omsi-settings-ui-mx",
+-    "crates/omsi-ui-mx",
+-    "crates/omsi-xr-mx",
+     # (above: the game on mX, a second copy of every crate that draws; the mX Graphics
+     # setting picks it or the wgpu one at start, see omsi-app's `run`)
+ ]
+@@ -88,7 +76,7 @@
+ clap = { version = "4", features = ["derive"] }
+ hashbrown = "0.17"
+ smallvec = "1"
+-parking_lot = "0.13"
++parking_lot = "0.12"
+ # (the world snapshot the simulation reads without a lock: `omsi-sim::world_data`)
+ arc-swap = "1.7"
+ rand = "0.10"
+@@ -97,10 +85,6 @@
+ # match wgpu's (Dependabot's `wgpu` group updates the three together)
+ wgpu-hal = "29"
+ naga = "29"
+-# mX, openOMSI's own graphics library: the game with mX Graphics on (the *-mx crates)
+-mx = { git = "https://github.com/openOMSI-org/mX", rev = "49d24fa690498581cc165221115619b0dbe7dac9" }
+-# (the vendors' upscalers and frame generators on mX: DLSS, FSR 3, XeSS, MetalFX)
+-mx-upscale = { git = "https://github.com/openOMSI-org/mX", rev = "49d24fa690498581cc165221115619b0dbe7dac9" }
+ winit = "0.30"
+ bytemuck = { version = "1", features = ["derive", "min_const_generics"] }
+ memmap2 = "0.9"
+@@ -120,7 +104,7 @@
+ # players' buses go over the wire packed with it (`lan_mods::pieces`)
+ zstd = { version = "0.14.3", default-features = false }
+ ab_glyph = "0.2"
+-rfd = "0.15"
++rfd = "0.17"
+ libc = "0.2"
+ windows = "0.62"
+ windows-core = "0.62"
+@@ -151,16 +135,12 @@
+ # failures, Adapter::memory_info, GLES over ANGLE (Direct3D 11) on Windows, and fixes backported from
+ # v30 (Vulkan acquire fence, out-of-memory checks, DX12 textureNumLevels, 3D texture init); every crate of the
+ # fork that Cargo.lock lists is patched, or the fork's and crates.io's halves would not match
+-wgpu = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-core = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-core-deps-apple = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-core-deps-emscripten = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-core-deps-windows-linux-android = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-hal = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-types = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-wgpu-naga-bridge = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-naga = { git = "https://github.com/openOMSI-Project/wgpu-openomsi", rev = "4eb06e5bf8062be2978d93e95556a4dd83f1d3b8" }
+-# mX's own naga (v30, under the *-mx crates) with its fixes: the buffer heap in HLSL for
+-# Direct3D 12 and Shader Model 5 for Direct3D 11 (mX's vendor/naga/MX_PATCHES.md); a
+-# dependency's patches do not reach this workspace, so it is repeated here
+-naga-mx = { git = "https://github.com/openOMSI-org/mX", rev = "49d24fa690498581cc165221115619b0dbe7dac9", package = "naga" }
++wgpu-omsi = { package = "wgpu", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu" }
++wgpu-core-omsi = { package = "wgpu-core", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-core" }
++wgpu-core-deps-apple-omsi = { package = "wgpu-core-deps-apple", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-core/platform-deps/apple" }
++wgpu-core-deps-emscripten-omsi = { package = "wgpu-core-deps-emscripten", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-core/platform-deps/emscripten" }
++wgpu-core-deps-windows-linux-android-omsi = { package = "wgpu-core-deps-windows-linux-android", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-core/platform-deps/windows-linux-android" }
++wgpu-hal-omsi = { package = "wgpu-hal", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-hal" }
++wgpu-types-omsi = { package = "wgpu-types", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-types" }
++wgpu-naga-bridge-omsi = { package = "wgpu-naga-bridge", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/wgpu-naga-bridge" }
++naga-omsi = { package = "naga", path = "../wgpu-openomsi-4eb06e5bf8062be2978d93e95556a4dd83f1d3b8/naga" }
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/Cargo.toml openOMSI-0.3.59.aros/crates/omsi-app/Cargo.toml
+--- openOMSI-0.3.59/crates/omsi-app/Cargo.toml	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/Cargo.toml	2026-12-10 12:31:01.224914311 +0000
+@@ -32,8 +32,6 @@
+ omsi-texture = { path = "../omsi-texture" }
+ omsi-geometry = { path = "../omsi-geometry" }
+ omsi-render = { path = "../omsi-render" }
+-# (the game on mX, with mX Graphics on: `startup::mx_graphics`)
+-omsi-app-mx = { path = "../omsi-app-mx" }
+ omsi-photo = { path = "../omsi-photo" }
+ omsi-mt = { path = "../omsi-mt" }
+ omsi-sim = { path = "../omsi-sim" }
+@@ -96,8 +94,15 @@
+ # the desktop's clipboard and file dialogs (a phone has neither in this form; an iPhone's
+ # come from the Swift side, see `apple`)
+ [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
+-arboard = { version = "3", default-features = false }
+ rfd.workspace = true
++
++# AROS: the clipboard is read and written through aros-gui-sys (`aros_clipboard`), and the
++# C library's allocator is used (mimalloc takes its memory from mmap, which AROS lacks)
++[target.'cfg(target_os = "aros")'.dependencies]
++aros-gui-sys = "0.1"
++
++[target.'cfg(not(any(target_os = "android", target_os = "ios", target_os = "aros")))'.dependencies]
++arboard = { version = "3", default-features = false }
+ # the allocator of the desktop game (see main.rs). Its version 2: version 3, the crate's
+ # default, counts bits with the POPCNT instruction wherever MSVC builds it, and a processor
+ # without it (a Core 2) stopped on an illegal instruction before the game began (0xC000001D,
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/app_impl/menus.rs openOMSI-0.3.59.aros/crates/omsi-app/src/app_impl/menus.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/app_impl/menus.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/app_impl/menus.rs	2026-12-10 12:31:18.358309040 +0000
+@@ -1,5 +1,7 @@
+ //! The game menu (Esc): its lines, its keys, the mouse wheel on it and what its lines do.
+ 
++#[cfg(target_os = "aros")]
++use crate::aros_clipboard as arboard;
+ use super::*;
+ use std::borrow::Cow;
+ 
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/aros_clipboard.rs openOMSI-0.3.59.aros/crates/omsi-app/src/aros_clipboard.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/aros_clipboard.rs	1970-01-01 00:00:00.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/aros_clipboard.rs	2026-12-10 12:31:18.348604140 +0000
+@@ -0,0 +1,33 @@
++//! AROS: the clipboard's text through `aros-gui-sys` (clipboard.device unit 0), with the
++//! part of arboard's interface the game uses.
++
++use std::borrow::Cow;
++
++#[derive(Debug)]
++pub struct Error;
++
++pub struct Clipboard;
++
++impl Clipboard {
++    pub fn new() -> Result<Clipboard, Error> {
++        Ok(Clipboard)
++    }
++
++    pub fn get_text(&mut self) -> Result<String, Error> {
++        let mut len = 0i32;
++        let text = unsafe { aros_gui_sys::aros_gui_clip_read(&mut len) };
++        if text.is_null() {
++            return Err(Error);
++        }
++        let bytes = unsafe { std::slice::from_raw_parts(text, len.max(0) as usize) };
++        let out = String::from_utf8_lossy(bytes).into_owned();
++        unsafe { aros_gui_sys::aros_gui_clip_free(text) };
++        Ok(out)
++    }
++
++    pub fn set_text<'a, T: Into<Cow<'a, str>>>(&mut self, text: T) -> Result<(), Error> {
++        let text = text.into();
++        let len = i32::try_from(text.len()).map_err(|_| Error)?;
++        if unsafe { aros_gui_sys::aros_gui_clip_write(text.as_ptr(), len) } == 0 { Ok(()) } else { Err(Error) }
++    }
++}
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/devtools/mod.rs openOMSI-0.3.59.aros/crates/omsi-app/src/devtools/mod.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/devtools/mod.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/devtools/mod.rs	2026-12-10 12:31:18.358719740 +0000
+@@ -21,6 +21,8 @@
+ mod panel;
+ mod reload;
+ 
++#[cfg(target_os = "aros")]
++use crate::aros_clipboard as arboard;
+ use std::path::PathBuf;
+ use std::time::Instant;
+ 
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/game_panels/multiplayer.rs openOMSI-0.3.59.aros/crates/omsi-app/src/game_panels/multiplayer.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/game_panels/multiplayer.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/game_panels/multiplayer.rs	2026-12-10 12:31:18.358873040 +0000
+@@ -1,5 +1,7 @@
+ //! Multiplayer controls use the same fields and cards as the other in-game forms.
+ 
++#[cfg(target_os = "aros")]
++use crate::aros_clipboard as arboard;
+ use super::{button, card, divider, el, grow_row, input, note, row, text, theme_color};
+ use omsi_plugin::api::Value;
+ use omsi_plugin::ui::{Anchor, Element, Kind, Panel, RowAlign, Weight};
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/game_panels/trip_summary.rs openOMSI-0.3.59.aros/crates/omsi-app/src/game_panels/trip_summary.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/game_panels/trip_summary.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/game_panels/trip_summary.rs	2026-12-10 12:31:18.358547740 +0000
+@@ -3,6 +3,8 @@
+ //! in the Journeys folder beside the journey's log. Settings → Gameplay → "Trip summary"
+ //! turns it off; the quick menu's statistics tile shows the last one again.
+ 
++#[cfg(target_os = "aros")]
++use crate::aros_clipboard as arboard;
+ use super::{button, card, divider, el, grow_row, note, row, text, theme_color, title};
+ use crate::journey::{TripSummary, hms};
+ use omsi_plugin::ui::{Anchor, Element, Kind, Panel, Rgba, RowAlign, Weight};
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/lib.rs openOMSI-0.3.59.aros/crates/omsi-app/src/lib.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/lib.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/lib.rs	2026-12-10 13:11:28.541689611 +0000
+@@ -12,6 +12,8 @@
+ //! launcher knows through `apple_bridge`.
+ 
+ mod admin;
++#[cfg(target_os = "aros")]
++mod aros_clipboard;
+ mod admin_panel;
+ mod auto_announce;
+ mod player_list;
+@@ -297,6 +299,7 @@
+ pub fn run() -> Result<()> {
+     omsi_cfg::migrate_legacy_data_dir();
+     // mX Graphics on: the game is mX's from here on, wgpu is not touched
++    #[cfg(not(target_os = "aros"))]
+     if startup::mx_graphics() {
+         return openomsi_game_mx::run();
+     }
+@@ -358,7 +361,10 @@
+     }
+     // Started by a double click or with no arguments at all: that is the launcher's job.
+     // The launcher itself runs the game with a full command line (--no-menu, --map, ...).
+-    let bare = std::env::args().len() == 1;
++    // (AROS has no desktop launcher: a start without arguments shows the in-game menu)
++    let bare = std::env::args().len() == 1 && !cfg!(target_os = "aros");
++    #[cfg(target_os = "aros")]
++    let args = Args { menu: args.menu || std::env::args().len() == 1, ..args };
+     let Some((args, server_cfg)) = prepare(args, bare)? else { return Ok(()) };
+     if bare && !args.menu {
+         // the launcher, another program (it starts the game again with a full command
+@@ -405,6 +411,34 @@
+     Ok(EventLoop::new()?)
+ }
+ 
++/// AROS: asks for the OMSI 2 folder with requesters until a complete installation is chosen.
++/// None when the user gives up.
++#[cfg(target_os = "aros")]
++fn aros_choose_root() -> Option<PathBuf> {
++    use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult};
++    const CHOOSE: &str = "Choose folder";
++    let mut text = String::from(
++        "The original OMSI 2 was not found.\n\nopenOMSI needs a complete installation of the original \
++         game (any version). Choose its folder, the one with Omsi.exe, maps and Vehicles in it.",
++    );
++    loop {
++        let answer = MessageDialog::new()
++            .set_title("openOMSI")
++            .set_description(&text)
++            .set_buttons(MessageButtons::OkCancelCustom(CHOOSE.into(), "Quit".into()))
++            .show();
++        if answer != MessageDialogResult::Custom(CHOOSE.into()) {
++            return None;
++        }
++        let dir = FileDialog::new().set_title("OMSI 2 folder").pick_folder()?;
++        if is_omsi_root(&dir) {
++            return Some(dir);
++        }
++        let missing = omsi_cfg::missing_original_essentials(&dir).join(", ");
++        text = format!("{} is not a complete OMSI 2 installation.\n\nMissing: {missing}", dir.display());
++    }
++}
++
+ /// Everything before a window: the language, the session's random seed, the original
+ /// installation and the content roots (mods, archives). None when the program has
+ /// nothing more to do (a fatal error was shown).
+@@ -462,6 +496,16 @@
+                 // chosen (only a session needs the original installation)
+                 log::warn!("the original OMSI 2 was not found; the launcher asks for it");
+             }
++            // AROS has no launcher with a Setup page: the folder is asked for here, and
++            // remembered below as one given with --root is
++            #[cfg(target_os = "aros")]
++            None if server_cfg.is_none() && !args.list_maps => match aros_choose_root() {
++                Some(p) => {
++                    log::info!("OMSI 2 chosen at {}", p.display());
++                    args.root = p;
++                }
++                None => std::process::exit(1),
++            },
+             None => {
+                 // openOMSI plays on the original game's content: without a complete
+                 // installation of it there is nothing to play on, and every player must have
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/main.rs openOMSI-0.3.59.aros/crates/omsi-app/src/main.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/main.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/main.rs	2026-12-10 13:16:35.380762475 +0000
+@@ -23,7 +23,7 @@
+ /// allocators serve slowly - Windows' heap especially, and macOS's with its large-block
+ /// cache turned off (see `startup::restart_with_allocator_settings`), where every big
+ /// block was a call into the kernel. (Not on Android: the game is a library there.)
+-#[cfg(not(target_os = "android"))]
++#[cfg(not(any(target_os = "android", target_os = "aros")))]
+ #[global_allocator]
+ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+ 
+@@ -36,7 +36,8 @@
+     omsi_guard::apply_safe_mode();
+     // A launcher start (a double click: no arguments) gets its watcher, or is healed right
+     // now when this version failed here before.
+-    if std::env::args_os().len() == 1 {
++    // (not on AROS, where such a start is the game with its menu)
++    if std::env::args_os().len() == 1 && !cfg!(target_os = "aros") {
+         if !omsi_guard::start(omsi_guard::journal::Kind::Launcher) {
+             return Ok(());
+         }
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-app/src/perf_overlay.rs openOMSI-0.3.59.aros/crates/omsi-app/src/perf_overlay.rs
+--- openOMSI-0.3.59/crates/omsi-app/src/perf_overlay.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-app/src/perf_overlay.rs	2026-12-10 12:43:02.573423235 +0000
+@@ -67,7 +67,8 @@
+     crate::startup::process_cpu_seconds()
+ }
+ 
+-#[cfg(unix)]
++// (not on AROS: the libc crate has no RUSAGE_SELF there)
++#[cfg(all(unix, not(target_os = "aros")))]
+ fn process_cpu() -> Option<f64> {
+     let mut u: libc::rusage = unsafe { std::mem::zeroed() };
+     if unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut u) } != 0 {
+@@ -77,7 +78,7 @@
+     Some(secs(u.ru_utime) + secs(u.ru_stime))
+ }
+ 
+-#[cfg(not(any(windows, unix)))]
++#[cfg(any(not(any(windows, unix)), target_os = "aros"))]
+ fn process_cpu() -> Option<f64> {
+     None
+ }
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-audio/Cargo.toml openOMSI-0.3.59.aros/crates/omsi-audio/Cargo.toml
+--- openOMSI-0.3.59/crates/omsi-audio/Cargo.toml	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-audio/Cargo.toml	2026-12-10 12:31:01.224404011 +0000
+@@ -9,7 +9,7 @@
+ omsi-vehicle = { path = "../omsi-vehicle" }
+ omsi-cfg = { path = "../omsi-cfg" }
+ omsi-trolley = { path = "../omsi-trolley" }
+-cpal = "0.15"
++cpal = "0.16"
+ parking_lot.workspace = true
+ hashbrown.workspace = true
+ glam.workspace = true
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-cfg/src/lib.rs openOMSI-0.3.59.aros/crates/omsi-cfg/src/lib.rs
+--- openOMSI-0.3.59/crates/omsi-cfg/src/lib.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-cfg/src/lib.rs	2026-12-10 12:44:27.917605405 +0000
+@@ -1105,6 +1105,12 @@
+ /// [`drop_unusable_home`].)
+ pub fn migrate_legacy_data_dir() {
+     drop_unusable_home();
++    // AROS has no home folder unless the user set one: the data is kept beside the program
++    #[cfg(target_os = "aros")]
++    if std::env::var_os("HOME").is_none_or(|h| h.is_empty()) {
++        // SAFETY: the first thing a program does, before it starts a thread
++        unsafe { std::env::set_var("HOME", "PROGDIR:") };
++    }
+     let Some(home) = std::env::var_os("HOME")
+         .or_else(|| std::env::var_os("USERPROFILE"))
+         .map(std::path::PathBuf::from)
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-lan/src/mods.rs openOMSI-0.3.59.aros/crates/omsi-lan/src/mods.rs
+--- openOMSI-0.3.59/crates/omsi-lan/src/mods.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-lan/src/mods.rs	2026-12-10 12:39:14.902486495 +0000
+@@ -889,7 +889,7 @@
+     }
+     #[cfg(unix)]
+     {
+-        unsafe { libc::kill(pid as i32, 0) == 0 }
++        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
+     }
+     #[cfg(not(unix))]
+     {
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-map/Cargo.toml openOMSI-0.3.59.aros/crates/omsi-map/Cargo.toml
+--- openOMSI-0.3.59/crates/omsi-map/Cargo.toml	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-map/Cargo.toml	2026-12-10 12:31:01.225986411 +0000
+@@ -8,8 +8,11 @@
+ [dependencies]
+ omsi-cfg = { path = "../omsi-cfg" }
+ bytemuck.workspace = true
+-memmap2.workspace = true
+ glam = { workspace = true, features = ["bytemuck"] }
+ hashbrown.workspace = true
+ log.workspace = true
+ thiserror.workspace = true
++
++# (not on AROS, which has no mmap: `layers` reads the file into memory there)
++[target.'cfg(not(target_os = "aros"))'.dependencies]
++memmap2.workspace = true
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-map/src/layers.rs openOMSI-0.3.59.aros/crates/omsi-map/src/layers.rs
+--- openOMSI-0.3.59/crates/omsi-map/src/layers.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-map/src/layers.rs	2026-12-10 12:31:01.226133511 +0000
+@@ -102,6 +102,39 @@
+     mapped: Option<std::sync::Arc<Mapped>>,
+ }
+ 
++/// AROS has no mmap: the file is read into memory, into a buffer aligned as a mapping is
++/// (the points are read from it in place).
++#[cfg(target_os = "aros")]
++mod memmap2 {
++    #[derive(Debug)]
++    pub struct Mmap {
++        words: Vec<u64>,
++        len: usize,
++    }
++
++    impl Mmap {
++        /// # Safety
++        /// None is needed here; the signature is memmap2's.
++        pub unsafe fn map(file: &std::fs::File) -> std::io::Result<Mmap> {
++            use std::io::Read;
++            let len = file.metadata()?.len() as usize;
++            let mut words = vec![0u64; len.div_ceil(8)];
++            let bytes: &mut [u8] = bytemuck::cast_slice_mut(&mut words);
++            let mut file = file;
++            file.read_exact(&mut bytes[..len])?;
++            Ok(Mmap { words, len })
++        }
++    }
++
++    impl std::ops::Deref for Mmap {
++        type Target = [u8];
++
++        fn deref(&self) -> &[u8] {
++            &bytemuck::cast_slice(&self.words)[..self.len]
++        }
++    }
++}
++
+ #[derive(Debug)]
+ struct Mapped {
+     map: memmap2::Mmap,
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-net/src/addrs.rs openOMSI-0.3.59.aros/crates/omsi-net/src/addrs.rs
+--- openOMSI-0.3.59/crates/omsi-net/src/addrs.rs	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-net/src/addrs.rs	2026-12-10 12:37:41.040434531 +0000
+@@ -250,7 +250,16 @@
+     }
+ }
+ 
+-#[cfg(unix)]
++/// AROS has no `getifaddrs`: the one address known is the one the default route sends from.
++#[cfg(target_os = "aros")]
++fn system_addresses() -> Vec<LocalAddr> {
++    default_route_ip()
++        .map(|ip| LocalAddr { ip, kind: classify(ip, ""), interface: String::new(), broadcast: None })
++        .into_iter()
++        .collect()
++}
++
++#[cfg(all(unix, not(target_os = "aros")))]
+ fn system_addresses() -> Vec<LocalAddr> {
+     let mut out = Vec::new();
+     // SAFETY: getifaddrs hands out a linked list we only read and give back with freeifaddrs
+diff -ruN -X ./exclude.patterns openOMSI-0.3.59/crates/omsi-voice/Cargo.toml openOMSI-0.3.59.aros/crates/omsi-voice/Cargo.toml
+--- openOMSI-0.3.59/crates/omsi-voice/Cargo.toml	2026-11-26 03:25:18.000000000 +0000
++++ openOMSI-0.3.59.aros/crates/omsi-voice/Cargo.toml	2026-12-10 12:31:01.224796011 +0000
+@@ -8,7 +8,7 @@
+ [dependencies]
+ omsi-audio = { path = "../omsi-audio" }
+ omsi-cfg = { path = "../omsi-cfg" }
+-cpal = "0.15"
++cpal = "0.16"
+ # libopus transpiled to Rust (BSD-3-Clause, the codec's own licence): builds with plain cargo
+ # on every platform, no C compiler, cmake or system library needed
+ unsafe-libopus = "0.2"

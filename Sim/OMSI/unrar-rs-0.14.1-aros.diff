@@ -1,0 +1,29 @@
+diff -ruN unrar-rs-0.14.1.orig/src/archive/member.rs unrar-rs-0.14.1/src/archive/member.rs
+--- unrar-rs-0.14.1.orig/src/archive/member.rs	2026-12-10 12:39:12.800306691 +0000
++++ unrar-rs-0.14.1/src/archive/member.rs	2026-12-10 12:39:14.864398695 +0000
+@@ -3056,11 +3056,21 @@
+             Ok(name) => name,
+             Err(_) => return Ok(None),
+         };
+-        let group = unsafe { libc::getgrnam(name.as_ptr()) };
+-        if group.is_null() {
++        // AROS: the libc crate has no getgrnam() there; a group named in an archive
++        // is not looked up.
++        #[cfg(target_os = "aros")]
++        {
++            let _ = name;
+             Ok(None)
+-        } else {
+-            Ok(Some(unsafe { (*group).gr_gid }))
++        }
++        #[cfg(not(target_os = "aros"))]
++        {
++            let group = unsafe { libc::getgrnam(name.as_ptr()) };
++            if group.is_null() {
++                Ok(None)
++            } else {
++                Ok(Some(unsafe { (*group).gr_gid }))
++            }
+         }
+     }
+ 
