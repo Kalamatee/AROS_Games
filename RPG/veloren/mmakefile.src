@@ -45,7 +45,7 @@ VELOREN_SRCDIR       := $(VELOREN_PORTDIR)/$(VELOREN_ARCHSRCDIR)
 VELOREN_GENDIR       := $(GENDIR)/$(CURDIR)
 VELOREN_TARGETDIR    := $(VELOREN_GENDIR)/target
 VELOREN_CARGO_CONFIG := $(VELOREN_GENDIR)/cargo-config.toml
-VELOREN_DESTDIR      := $(AROS_CONTRIB)/Games/Rpg/Veloren
+VELOREN_DESTDIR      := $(AROS_CONTRIB)/Games/RPG/Veloren
 # Per build tree: the fetch also moves this tree's Cargo.lock to the crate
 # stores' versions (the downloads go to the shared cargo home).
 VELOREN_CRATES_FETCHED := $(VELOREN_GENDIR)/.veloren-$(VELOREN_VERSION)-fetched
