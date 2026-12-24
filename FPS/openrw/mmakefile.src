@@ -27,7 +27,7 @@
 
 include $(SRCDIR)/config/aros-contrib.cfg
 
-OPENRW_EXEDIR   := $(AROS_CONTRIB)/Games/Fps/OpenRW
+OPENRW_EXEDIR   := $(AROS_CONTRIB)/Games/FPS/OpenRW
 OPENRW_PORTS    := $(PORTSDIR)/openrw
 OPENRW_GENDIR   := $(GENDIR)/$(CURDIR)
 # All the archives are kept together: github revision archives are only
