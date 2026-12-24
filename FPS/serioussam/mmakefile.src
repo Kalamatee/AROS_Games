@@ -31,7 +31,7 @@
 
 include $(SRCDIR)/config/aros-contrib.cfg
 
-SAM_EXEDIR   := $(AROS_CONTRIB)/Games/Fps/SeriousSam
+SAM_EXEDIR   := $(AROS_CONTRIB)/Games/FPS/SeriousSam
 SAM_PORTS    := $(PORTSDIR)/serioussam
 SAM_GENDIR   := $(GENDIR)/$(CURDIR)
 SAM_HOSTGEN  := $(HOSTGENDIR)/$(CURDIR)
