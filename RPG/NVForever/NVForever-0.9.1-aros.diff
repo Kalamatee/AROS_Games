@@ -88,3 +88,132 @@
          wgpu::hal::vulkan::with_latency_swapchain(|swapchain| call(swapchain.as_raw())).is_some()
      }
  
+--- NVForever-0.9.1.orig/engine/vendor/bevy_render/src/settings.rs
++++ NVForever-0.9.1/engine/vendor/bevy_render/src/settings.rs
+@@ -276,6 +276,15 @@
+                 };
+                 let settings = render_creation.clone();
+ 
++                // On AROS the window an application draws to decides its Vulkan
++                // device: there is no device to ask for until the window's surface
++                // exists. The renderer is therefore set up on a thread of its own
++                // once the primary window is there, while the event loop, which
++                // makes the window, runs on; the plugins finish when the resources
++                // arrive, as they do on wasm.
++                #[cfg(target_os = "aros")]
++                let window_wanted = primary_window.clone();
++
+                 let async_renderer = async move {
+                     let render_resources = renderer::initialize_renderer(
+                         backends,
+@@ -294,8 +303,18 @@
+                 bevy_tasks::IoTaskPool::get()
+                     .spawn_local(async_renderer)
+                     .detach();
++                #[cfg(target_os = "aros")]
++                std::thread::spawn(move || {
++                    if let Some(holder) = window_wanted {
++                        // however long the program takes to get to its event loop
++                        while holder.0.lock().map(|handle| handle.is_none()).unwrap_or(false) {
++                            std::thread::sleep(std::time::Duration::from_millis(10));
++                        }
++                    }
++                    bevy_tasks::block_on(async_renderer);
++                });
+                 // Otherwise, just block for it to complete
+-                #[cfg(not(target_arch = "wasm32"))]
++                #[cfg(not(any(target_arch = "wasm32", target_os = "aros")))]
+                 bevy_tasks::block_on(async_renderer);
+             }
+         }
+--- NVForever-0.9.1.orig/engine/vendor/gpu-allocator/src/vulkan/mod.rs
++++ NVForever-0.9.1/engine/vendor/gpu-allocator/src/vulkan/mod.rs
+@@ -851,6 +851,22 @@
+         let mut memory_type_index_opt =
+             self.find_memorytype_index(&desc.requirements, mem_loc_preferred_bits);
+ 
++        // AROS: the memory the CPU shares with the card is first of all the system's
++        // own (host visible and cached). A card's video memory mapped across its bus
++        // is written at tens of MB a second and read slower still, and where the bus
++        // does not snoop the CPU's caches the system memory type is the one without
++        // HOST_COHERENT, which the search above therefore passes over. The caller
++        // flushes and invalidates what it maps when the type is not coherent.
++        #[cfg(target_os = "aros")]
++        if matches!(desc.location, MemoryLocation::CpuToGpu | MemoryLocation::GpuToCpu) {
++            if let Some(index) = self.find_memorytype_index(
++                &desc.requirements,
++                vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_CACHED,
++            ) {
++                memory_type_index_opt = Some(index);
++            }
++        }
++
+         if memory_type_index_opt.is_none() {
+             let mem_loc_required_bits = match desc.location {
+                 MemoryLocation::GpuOnly => vk::MemoryPropertyFlags::DEVICE_LOCAL,
+--- NVForever-0.9.1.orig/engine/nvf-play/src/intro.rs
++++ NVForever-0.9.1/engine/nvf-play/src/intro.rs
+@@ -103,6 +103,37 @@
+     done: AtomicBool,
+ }
+ 
++/// A decoded 4:2:0 picture as RGBA (BT.601, each chroma sample over its 2x2 block of
++/// luma, as the decoder's own conversion does), in integer arithmetic: the decoder's
++/// conversion works in floating point for every pixel, which costs more than a frame's
++/// time on a processor without vector instructions.
++#[cfg(feature = "intro-video")]
++fn yuv_to_rgba(f: &infinitier_bik_decoder::VideoFrame, w: usize, h: usize) -> Vec<u8> {
++    let mut out = vec![0u8; w * h * 4];
++    let cw = w.div_ceil(2);
++    for (row, line) in out.chunks_exact_mut(w * 4).enumerate() {
++        let y_row = &f.y.data[row * f.y.stride..][..w];
++        let u_row = &f.u.data[(row / 2) * f.u.stride..][..cw];
++        let v_row = &f.v.data[(row / 2) * f.v.stride..][..cw];
++        for (c, (pair, ys)) in line.chunks_mut(8).zip(y_row.chunks(2)).enumerate() {
++            let u = i32::from(u_row[c]) - 128;
++            let v = i32::from(v_row[c]) - 128;
++            // 16.16 fixed point: 1.402, 0.344136, 0.714136, 1.772
++            let rv = 91_881 * v;
++            let guv = -22_554 * u - 46_802 * v;
++            let bu = 116_130 * u;
++            for (px, &y) in pair.chunks_exact_mut(4).zip(ys) {
++                let y = i32::from(y) << 16;
++                px[0] = ((y + rv) >> 16).clamp(0, 255) as u8;
++                px[1] = ((y + guv) >> 16).clamp(0, 255) as u8;
++                px[2] = ((y + bu) >> 16).clamp(0, 255) as u8;
++                px[3] = 255;
++            }
++        }
++    }
++    out
++}
++
+ /// A frame: its number and its pixels (RGBA).
+ type Frame = (u32, Vec<u8>);
+ 
+@@ -347,7 +378,7 @@
+     let path = data.ok_or_else(|| "no game data".to_string())?.vfs.loose_path(file).ok_or_else(|| "not a loose file in the game's Data folder".to_string())?;
+     let f = std::fs::File::open(&path).map_err(|e| e.to_string())?;
+     let name = path.file_name().map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
+-    let d = BikStreamingDecoder::new(std::io::BufReader::with_capacity(1 << 20, f), &name).map_err(|e| e.to_string())?.with_output_format(BikOutputFormat::Rgba);
++    let d = BikStreamingDecoder::new(std::io::BufReader::with_capacity(1 << 20, f), &name).map_err(|e| e.to_string())?.with_output_format(BikOutputFormat::Yuv);
+     // A broken header's size would ask the GPU for a texture it refuses (Bevy then closes
+     // the game) or for gigabytes of frame: such a film is not played.
+     let (w, h) = (d.width(), d.height());
+@@ -440,10 +471,12 @@
+                                 q.extend(a.samples);
+                             }
+                         }
+-                        if let BikPixels::Rgba(px) = fr.video.pixels {
+-                            if tx.send((i, px)).is_err() {
+-                                break;
+-                            }
++                        let px = match fr.video.pixels {
++                            BikPixels::Rgba(px) => px,
++                            BikPixels::Yuv(yuv) => yuv_to_rgba(&yuv, fr.video.width as usize, fr.video.height as usize),
++                        };
++                        if tx.send((i, px)).is_err() {
++                            break;
+                         }
+                         i += 1;
+                     }

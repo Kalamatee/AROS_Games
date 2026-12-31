@@ -42,7 +42,7 @@ NVF_SRCDIR       := $(NVF_PORTDIR)/$(NVF_ARCHSRCDIR)
 NVF_GENDIR       := $(GENDIR)/$(CURDIR)
 NVF_TARGETDIR    := $(NVF_GENDIR)/target
 NVF_CARGO_CONFIG := $(NVF_GENDIR)/cargo-config.toml
-NVF_DESTDIR      := $(AROS_CONTRIB)/Games/Rpg/NVForever
+NVF_DESTDIR      := $(AROS_CONTRIB)/Games/RPG/NVForever
 NVF_CRATES_FETCHED := $(NVF_GENDIR)/.nvforever-$(NVF_VERSION)-fetched
 NVF_PATCHFILE    := $(NVF_ARCHSRCDIR)-aros.diff
 # fetch fails on a missing patch, so only name it when it exists
