@@ -41,7 +41,10 @@ OMSI_GENDIR       := $(GENDIR)/$(CURDIR)
 OMSI_TARGETDIR    := $(OMSI_GENDIR)/target
 OMSI_CARGO_CONFIG := $(OMSI_GENDIR)/cargo-config.toml
 OMSI_DESTDIR      := $(AROS_CONTRIB)/Games/Sim/OMSI
-OMSI_CRATES_FETCHED := $(OMSI_GENDIR)/.openomsi-$(OMSI_VERSION)-fetched
+# Kept beside the Cargo.lock it stands for: the fetch also moves that file to
+# the crate stores' versions (the downloads go to the shared cargo home), and
+# a source that is unpacked again needs that again.
+OMSI_CRATES_FETCHED := $(OMSI_SRCDIR)/.openomsi-$(OMSI_VERSION)-fetched
 OMSI_PATCHFILE    := $(OMSI_ARCHSRCDIR)-aros.diff
 # fetch fails on a missing patch, so only name it when it exists
 ifneq ($(wildcard $(SRCDIR)/$(CURDIR)/$(OMSI_PATCHFILE)),)
